@@ -63,14 +63,16 @@ def _box(f, shape, box, axis, void):
 
 
 def _width(f, lo, hi):
-    """The passage's width, 4 x volume / wall, mm: the walls counted by how much of the box lies near one."""
+    """The passage's width, 4 x volume / wall, mm: the walls counted by how much of the box lies near one, less the part's own flat faces along the box's sides."""
     n = np.maximum((np.array(hi - lo) / ((hi - lo).prod() / 4e5) ** (1 / 3)).astype(int), 4)
     d = (hi - lo) / n
-    v = f(lo + (np.stack(np.meshgrid(*map(np.arange, n), indexing="ij"), -1).reshape(-1, 3) + 0.5) * d)
+    P = lo + (np.stack(np.meshgrid(*map(np.arange, n), indexing="ij"), -1).reshape(-1, 3) + 0.5) * d
+    v = f(P)
     if not (v > 0).any():
         raise ValueError("no fluid in the box")
     e = 1.5 * d.max()
-    wall = (np.abs(v) < e).mean() / (2 * e)
+    outer = np.abs(v + np.minimum(P - lo, hi - P).min(1)) < 0.02 * e                   # metal whose nearest face is the box's side
+    wall = ((np.abs(v) < e) & ~outer).mean() / (2 * e)
     return min(4 * (v > 0).mean() / max(wall, 1e-9), 2 * (hi - lo).min())
 
 
