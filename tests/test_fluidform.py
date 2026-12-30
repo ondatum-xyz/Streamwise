@@ -43,6 +43,10 @@ def test_block():
     print(r), print(f"f Re {f * 50:.2f} (64)")
     assert np.hypot(*r.mesh.at.T[[0, 2]]).max() < 1.05e-3 and r.settled
     assert r.width == pytest.approx(2, rel=0.03) and f * 50 == pytest.approx(64, rel=0.03)
+    w = r.walls()
+    assert w["area"].sum() == pytest.approx(r.area) and np.abs(np.hypot(*w["at"].T[[0, 2]]) - 1).max() < 0.01
+    assert (w["area"] * w["heat"]).sum() == pytest.approx(r.mdot * OIL.cp * r.warm, rel=0.01)
+    assert (w["n"][:, [0, 2]] * w["at"][:, [0, 2]]).sum(1).min() > 0.9
 
 
 def test_turbulent():

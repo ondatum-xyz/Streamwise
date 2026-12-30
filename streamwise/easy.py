@@ -138,6 +138,13 @@ class Flow:
         p, u, T = near(s.p), np.maximum(near(s.v[:, ax]), 0), np.clip(near(s.T), 300, 310)
         return dict(x=float(x), area=float(open_.sum() * f * f), p=float(np.average(p, weights=open_)), warm=float(np.average(T, weights=open_ * u) - 300) / 10)
 
+    def walls(self):
+        """The part's walls where the fluid touches them, a row for each face: ``at`` [mm], ``n`` pointing out of the fluid, ``area`` [m2], pressure ``p`` [Pa] and
+        ``heat`` into the fluid [W/m2/K], for each degree between the walls and the fluid coming in. The box's own sides are left out."""
+        w = L.walls(self.saved)
+        on, area = self.saved.own[w["face"]] != 0, np.linalg.norm(w["n"], axis=1)
+        return dict(at=w["at"][on] / MM, n=(w["n"] / area[:, None])[on], area=area[on], p=w["p"][on], heat=w["heat"][on] / 10)
+
     def draw(self, to, axis=None, at=None):
         """Speed, pressure and temperature where the plane ``axis`` = ``at`` [mm] (through the middle of the box, along the flow) meets the cells."""
         import matplotlib
