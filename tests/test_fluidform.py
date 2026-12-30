@@ -32,6 +32,19 @@ def test_void(tmp_path):
     assert r.settled and r.speed == pytest.approx(0.25, rel=0.02) and (tmp_path / "void.png").stat().st_size > 1e4
 
 
+def test_block():
+    """A drilled FluidForm block with no box given: the box's sides then lie on the block's own faces, and no fluid may be found between them."""
+    ff = pytest.importorskip("fluidform")
+    part = ff.Box((0, 0, 0), (2, 12, 2))                                              # half sizes
+    part.subtraction(ff.Cylinder(1.0, 30.0))
+    r = streamwise.flow(part, 0.25, fluid=OIL, along="y")
+    a, b = r.at(1), r.at(7)
+    f = (a["p"] - b["p"]) / 6e-3 * 2e-3 / 31.25
+    print(r), print(f"f Re {f * 50:.2f} (64)")
+    assert np.hypot(*r.mesh.at.T[[0, 2]]).max() < 1.05e-3 and r.settled
+    assert r.width == pytest.approx(2, rel=0.03) and f * 50 == pytest.approx(64, rel=0.03)
+
+
 def test_turbulent():
     """Water at Reynolds number 20,000 in a round hole, far enough in: friction against Petukhov, heat against Gnielinski."""
     water, Re = streamwise.Fluid(), 2e4

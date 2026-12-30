@@ -56,6 +56,9 @@ def _box(f, shape, box, axis, void):
         lo, hi = (np.array(b, float) for b in box)
     if np.any(hi <= lo):
         raise ValueError("the box must be (lowest corner, highest corner)")
+    if not void:                                                                       # a side lying on the metal's own face would mesh as a film of fluid between them
+        hair = 1e-4 * (hi - lo) * (np.arange(3) != axis)
+        lo, hi = lo + hair, hi - hair
     return lo, hi
 
 
