@@ -34,9 +34,9 @@ when the answer has not settled. One steady liquid, walls at one temperature; ev
 | Check (`tests/test_fluidform.py`; the channels are 0.8 mm square, Re 8000) | Here | Reference |
 |---|---|---|
 | Laminar pipe, friction x Re and Nusselt number | 62.9, 3.62 | 64, 3.66 |
-| Turbulent pipe, Re 20,000, friction and Nusselt number | -6 %, -8 % | Petukhov, Gnielinski |
-| Straight channel, pressure drop and film coefficient | 9.35 bar/m, 14,100 | OpenFOAM 9.98, 14,300 |
-| Bumped channel | 16.8 bar/m, 17,700 | OpenFOAM 18.1, 17,000 |
+| Turbulent pipe, Re 20,000, friction and Nusselt number, `across=10` and 16 | +6 %, 0 %; +3 %, -1 % | Petukhov, Gnielinski |
+| Straight channel (before omega's change, below), pressure drop and film coefficient | 9.35 bar/m, 14,100 | OpenFOAM 9.98, 14,300 |
+| Bumped channel (likewise before it) | 16.8 bar/m, 17,700 | OpenFOAM 18.1, 17,000 |
 | Bent and pulled bars, how far the end moves | within 0.2 % | FluidForm, voxels a third the size |
 
 The two channels took 75 and 93 s, sharing the GPU, against 4 and 10 minutes in OpenFOAM. Without the wall layers they read up to a third high.
@@ -156,13 +156,17 @@ enthalpy (`src/liquid.wgsl`, `src/simple.wgsl`, `src/amg.wgsl`). `run` stops at 
 | Check | Here | Reference |
 |---|---|---|
 | Laminar pipe, friction x Re | 64.02 | 64 |
-| Smooth turbulent pipe | friction -1.1 %, heat +2.7 % | Colebrook, Gnielinski |
-| Rough pipe | friction -5 % | Colebrook |
+| Smooth turbulent pipe, Re 20,000, wall laws | friction +2.3 %, heat +5 % at Prandtl number 7, +8 % at 1 | Petukhov, Gnielinski |
+| The same with the first cell at y+ 0.5, 1 and 2 | bulk speed -0.6 to -0.9 % | the same SST in one dimension |
+| Rough pipe, Re 100,000 | friction +0.1 %, heat -1 % | Colebrook, Dipprey & Sabersky |
 | Straight pipe on a mesh twisted once in 8 mm | heat out equals heat in within 1 % | the same |
 
 - **Rough walls: keep the first cell above the sand grains**, y+ of at least 1.7 ks+. A finer first cell reads the friction low.
-- SST depends on its own first cell: at Re 9000 one-dimensional friction goes from -2.3 % at y+ 0.7 to +5.8 % at 0.05. Two codes a few
-  per cent apart on a small channel are not in disagreement.
+- **Omega beside a wall falls as 1 / y2**, and straight lines between cells spread too much of it: friction then read an eighth low with the first
+  cell at y+ 1, and only a cell at 0.05 cured it. Here omega^-1/2 is taken as straight instead (`src/simple.wgsl`). The gas solvers
+  (`step`, `mesh`, `mesh3`) still use straight lines and have not been checked for this.
+- Turbulence carries heat by Kays's turbulent Prandtl number, 0.85 + 0.7 / Pe_t. In one dimension that puts SST within about 6 % of Gnielinski for
+  Prandtl numbers 0.7 to 20, and 10 to 17 % low at 100.
 - `run` starts at `ease=0.8` and starts again with less if it breaks down. With `W=None` the start is a smooth one that loses no mass.
 - `loss` in `write`: what a swirler or screen takes, in dynamic pressures a metre. `streamwise.foam` reads an OpenFOAM case's own cells.
 - **Moving walls**: `drift` in `write` gives each wall face a speed of its own. **Turning parts**: `spin=(0, 0, w)` turns the mesh and every wall

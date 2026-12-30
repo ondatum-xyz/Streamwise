@@ -59,6 +59,36 @@ def test_turbulent(tmp_path, Pr, ks, north):
     assert abs(f1 / f - 1) < (0.10 if ks else 0.04) and abs(Nu1 / Nu - 1) < 0.08
 
 
+@pytest.mark.parametrize("y1", [1.0, 2.0, 4.0])
+def test_first_cell(tmp_path, y1):
+    """A slice of long pipe pushed at friction Reynolds number 560: its bulk speed is 17.045 friction speeds by the same SST solved in one dimension
+    on 300 cells, however thick the first cell (``y1``, in wall units; 2 is what ``flow`` lays). Straight lines between omegas gave 7 % more at 2."""
+    Rt = 560
+    d = [y1]
+    while d[-1] * 1.25 < 40:
+        d.append(d[-1] * 1.25)
+    more = int(np.ceil((Rt - sum(d)) / 40))
+    y = np.r_[0, np.cumsum(d + [(Rt - sum(d)) / more] * more)]
+    r, ut = (R * (1 - y / Rt))[::-1].clip(0), Rt * MU / RHO / R
+
+    def place(i, j, k):
+        a, q = np.radians(4) * (k - 1), np.interp(j, np.arange(len(r)), r)
+        return i * 2e-4, q * np.cos(a), q * np.sin(a)
+    m = G.Bricks(3, len(r) - 1, 2, place, dict(west=0, east=0, south=G.SLIP, north=G.WALL, down=G.SLIP, up=G.SLIP), loop=(True, False, False))
+    yp = Rt * (1 - np.hypot(*m.at[:, 1:].T) / R)
+    u = G.uplus(yp)
+    u *= ut * 17.045 / np.average(u, weights=m.V)                                     # friction then tells at once where the speed is heading
+    K = np.c_[3 * ut ** 2 * np.minimum(1, (yp / 10) ** 2) + 1e-9, ut ** 2 * RHO / MU * np.hypot(6 / (0.075 * yp ** 2), 1 / (0.3 * 0.41 * yp))]
+    w = L.Fluid.constant(RHO, MU, 0.6, CP, 300, 60)
+    L.write(tmp_path, m, w, T_in=300, U=15 * ut, W=np.c_[u, 0 * u, 0 * u, 0 * u, 0 * u + 300], K=K, force=(2 * RHO * ut ** 2 / R, 0, 0), size=2 * R)
+    print(L.run(tmp_path, 600, 1e-6))
+    s = L.Saved(tmp_path, m, w)
+    shear = L.walls(s)["shear"].mean() / (RHO * ut ** 2)
+    got = np.average(s.v[:, 0], weights=m.V) / ut / np.sqrt(shear)
+    print(f"first cell {y1}: bulk speed {got:.3f} (17.045), wall friction against the push {shear:.4f}")
+    assert shear == pytest.approx(1, abs=0.03) and got == pytest.approx(17.045, rel=0.015)
+
+
 @pytest.mark.parametrize("pitch", [0.0, 0.008])
 def test_twisted_mesh(tmp_path, pitch):
     """A round pipe does not care that its mesh twists: friction and heat must stay as they were. (OpenFOAM 2312 with a limited scheme for heat gains 4 % here.)"""

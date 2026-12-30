@@ -64,11 +64,23 @@ fn faces(@builtin(global_invocation_id) h: vec3<u32>) {
   // straight across, plus what the slopes along the face add where the two cells do not face each other squarely
   let sq = dot(d, n) / dot(d, d); let side = n - d * sq; let up = 0.5 * (slope(a, along(a, side, lay), 3u) + slope_(b, along(b, side, lay), 3u, far));
   let cp = max(0.5 * (heat_cap(ea.w) + heat_cap(eb.w)), 1e-9);
-  fh -= la * ((fb.x - fa.x) * sq + up.w / cp) + mt / PRT * (D.x * sq + up.w);
+  // turbulence carries heat less well than momentum where it is weak beside conduction, by the wall (Kays 1994: 0.85 + 0.7 / turbulent Peclet number)
+  let ht = mt * mt / max(PRT * mt + 0.7 * la / cp, 1e-30);
+  fh -= la * ((fb.x - fa.x) * sq + up.w / cp) + ht * (D.x * sq + up.w);
   let sg = vec2(mix(1.0, 0.85, F1), mix(0.856, 0.5, F1));
-  if (q.turb == 1u) { fk -= (vec2(mu) + sg * mt) * (eb.yz - ea.yz) / dn; }
+  var kd = (vec2(mu) + sg * mt) / dn;
+  if (q.turb == 1u) { kd.y *= steep(ea.z, eb.z, s); fk -= kd * (eb.yz - ea.yz); }
   Fo[2u * e] = vec4(m, f); Fo[2u * e + 1u] = vec4(fh, p, fk);
-  Fe[e] = vec4((mu + mt) / dn, (la / cp + mt / PRT) * max(sq, 0.0), (vec2(mu) + sg * mt) / dn);
+  Fe[e] = vec4((mu + mt) / dn, (la / cp + ht) * max(sq, 0.0), kd);
+}
+
+// Beside a wall omega falls as 1 / y2, far too steep for straight lines between cells: they spread 60 % too much of it through the first face,
+// which starves the turbulence and lost a pipe an eighth of its friction with the first cell at y+ 1. omega^-1/2 is straight there, so faces
+// take that for what lies between two cells, and a cell's own loss of omega is the mean of omega2 across it.
+fn curl(w: f32) -> f32 { return 1.0 / sqrt(w); }
+fn steep(wa: f32, wb: f32, s: f32) -> f32 {               // the true spreading through a face against the straight line's
+  let a = curl(wa); let b = curl(wb); let f = mix(a, b, s);
+  return 2.0 * (a / f) * (a / f) * (b / f) * (b / (a + b));
 }
 
 // how much of its neighbour each cell takes up through a face, for momentum, heat, k and omega
@@ -79,7 +91,7 @@ fn weigh(@builtin(global_invocation_id) h: vec3<u32>) {
   let c = h.x + h.y * ROW; if (c >= q.nc) { return; }
   let w = W[2u * c]; let e4 = W[2u * c + 1u]; let vel = w.yzw; let rho = w.x; let V = 1.0 / C[c].x; let p = e4.x; let me = fluid(e4.w);
   let cp = heat_cap(e4.w);
-  var f = q.force * V; var fh = 0.0; var fk = vec2(0.0); var hold = vec4(0.0); var kill = 0.0; var ww = 0.0; var pk = N[c].z; var stick = 0.0; f -= rho * V * cross(q.spin.xyz, vel);
+  var f = q.force * V; var fh = 0.0; var fk = vec2(0.0); var hold = vec4(0.0); var kill = 0.0; var ww = 0.0; var pk = N[c].z; var stick = 0.0; let g0 = curl(e4.z); var gs = vec2(g0); f -= rho * V * cross(q.spin.xyz, vel);
   for (var m = Pt[c]; m < Pt[c + 1u]; m++) {
     let e = Ad[m].x; let i = Fi[e]; let n = Fn[e].xyz; let ar = Fn[e].w; let own = bitcast<f32>(i.w);
     if (i.z == WALL || i.z == SLIP || i.z == HEATED) {
@@ -110,11 +122,13 @@ fn weigh(@builtin(global_invocation_id) h: vec3<u32>) {
     f -= sg * (got - fo.x * vel);
     fh -= sg * (fp.x - fo.x * e4.w); fk -= sg * (fp.zw - fo.x * e4.yz);
     hold += takes(e, c);
+    if (i.z == INNER) { let g = mix(g0, curl(W[2u * (Ad[m].y & ~(TURN | BACK)) + 1u].z), select(1.0 - Fd[e].w, Fd[e].w, i.x == c)); gs = vec2(min(gs.x, g), max(gs.y, g)); }
   }
   stick += 0.5 * rho * Up[c].w * length(vel) * V;    // what a filling (a swirler, a screen) takes
   // the pressures above are measured from the cell's own, and so must the walls' be: slope() gives them so
   f -= stick * vel; hold.x += stick;
-  let bt = mix(0.0828, 0.075, N[c].y); let k = e4.y; let om = e4.z;
+  let r = min(0.5 * (gs.y - gs.x) / g0, 0.6); let r1 = 1.0 - r * r;
+  let bt = mix(0.0828, 0.075, N[c].y) * (1.0 + r * r / 3.0) / (r1 * r1 * r1); let k = e4.y; let om = e4.z;
   var r2 = vec4(fk.x + rho * V * (pk - BS * om * k) - kill * k, fk.y + rho * V * (N[c].w - bt * om * om), 0.0, 0.0);
   hold.z += rho * V * BS * om + kill; hold.w += 2.0 * rho * V * bt * om;
   if (q.turb == 0u) { r2 = vec4(0.0); hold.z = 1.0; hold.w = 1.0; }
