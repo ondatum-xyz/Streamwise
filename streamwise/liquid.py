@@ -125,6 +125,8 @@ def write(out, m, fluid, *, T_in, own=None, U=0.01, W=None, K=None, turb=True, p
     all walls turn with it but those ``still`` (True for each such edge face), which must be round about that axis. Velocities are the liquid's own, not against the mesh."""
     out, E = Path(out), m.edges
     out.mkdir(parents=True, exist_ok=True)
+    if W is None:                                                                      # a new solve, not one carried on: its history starts here
+        (out / "rounds.txt").unlink(missing_ok=True)
     for f in out.glob("out_*.bin"):
         f.unlink()
     own = np.zeros(E) if own is None else np.asarray(own, float) * np.ones(E)
