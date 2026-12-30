@@ -167,14 +167,15 @@ class Flow:
         return Path(to)
 
 
-def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, void=False, across=16, sides="slip", turbulent=None, rounds=3000, keep=None):
+def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, void=False, across=16, sides="slip", turbulent=None, rounds=3000, keep=None, watch=False):
     """Steady flow of a liquid through a part, with the walls held at one temperature.
 
     ``shape``: a FluidForm object, a list of them, or ``f(points) -> sdf`` [mm]: the metal, or with ``void`` the fluid itself. ``speed`` [m/s] or ``mdot`` [kg/s] in at
     the low end of ``along``. ``box`` [mm]: what part of it to solve; by default all. ``across``: the smallest cells to a passage's width, the one setting of accuracy:
     double it and see whether the answer moves. ``sides`` of the box: "slip" (cut from something larger) or "wall". ``turbulent``: by the Reynolds number unless said.
-    ``keep``: a folder for the case, else none is kept."""
+    ``keep``: a folder for the case, else none is kept. ``watch``: a page in the browser that shows it settle, live."""
     from .shape import field as sdf
+    from .watch import Watch
     if (speed is None) == (mdot is None):
         raise ValueError("give speed or mdot, one of them")
     t0, axis, g = time.perf_counter(), "xyz".index(along), sdf(shape)
@@ -211,14 +212,19 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
     w, start, last, done, still = L.Fluid.constant(fluid.rho, fluid.mu, fluid.k, fluid.cp, 300, 60), {}, None, 0, False
     with tempfile.TemporaryDirectory() as d:
         d = keep or d
-        while done < rounds and not still:                                             # cells a wall cuts may flicker for ever; drop and heat settle sooner
-            L.write(d, m, w, T_in=300, own=np.where(i, speed, 0) + np.where(wall, 310.0, 0), U=mean, turb=turbulent, size=wide, **start)
-            said = L.run(d, min(300 if last is None else 200, rounds - done))
-            s = L.Saved(d, m, w)
-            done += int(said.split(" rounds")[0].split()[-1])
-            now = np.array([np.average(s.push[i], weights=A[i]) - np.average(s.push[o], weights=A[o]), (s.through(o)[3] - 300) / 10])
-            still = said.startswith("settled") or last is not None and (np.abs(now - last) <= 1e-3 * np.maximum(np.abs(now), [1e-30, 0.01])).all()
-            last, start = now, dict(W=np.c_[s.v, s.p, s.T], K=s.K)
+        eye = Watch(d) if watch else None
+        try:
+            while done < rounds and not still:                                             # cells a wall cuts may flicker for ever; drop and heat settle sooner
+                L.write(d, m, w, T_in=300, own=np.where(i, speed, 0) + np.where(wall, 310.0, 0), U=mean, turb=turbulent, size=wide, **start)
+                said = L.run(d, min(300 if last is None else 200, rounds - done))
+                s = L.Saved(d, m, w)
+                done += int(said.split(" rounds")[0].split()[-1])
+                now = np.array([np.average(s.push[i], weights=A[i]) - np.average(s.push[o], weights=A[o]), (s.through(o)[3] - 300) / 10])
+                still = said.startswith("settled") or last is not None and (np.abs(now - last) <= 1e-3 * np.maximum(np.abs(now), [1e-30, 0.01])).all()
+                last, start = now, dict(W=np.c_[s.v, s.p, s.T], K=s.K)
+        finally:
+            if eye:
+                eye.close("stopped, still moving" if not still else "settled" if said.startswith("settled") else "settled, as pressure drop and heat hold steady")
     warm, area = min(max(now[1], 0.0), 1 - 1e-9), A[wall].sum()
     if not still:
         warnings.warn(f"pressure drop or heat still moving after {done} rounds")

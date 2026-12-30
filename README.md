@@ -29,7 +29,8 @@ Cantera is needed only for the reactions, which are paused.
 
 `flow` picks the mesh, the turbulence, the thin cells on the wall and when to stop. The one setting of accuracy is `across`, the cells to a
 passage's width: raise it and see whether the answer moves. It warns when something is thinner than a cell, when wall layers do not fit or
-when the answer has not settled. One steady liquid, walls at one temperature; everything below is for what that does not cover.
+when the answer has not settled. `watch=True` opens a page that draws it settling, live; `python -m streamwise.watch FOLDER` does so for a case
+kept with `keep=FOLDER`, running or done. One steady liquid, walls at one temperature; everything below is for what that does not cover.
 
 | Check (`tests/test_fluidform.py`; the channels are 0.8 mm square, Re 8000) | Here | Reference |
 |---|---|---|

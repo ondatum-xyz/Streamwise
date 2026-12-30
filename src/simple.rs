@@ -1,6 +1,6 @@
 //! Steady liquid (or slow gas) on the meshes of `streamwise/mesh3.py` by SIMPLE (`simple.wgsl` after `liquid.wgsl`), with one pressure solve
 //! for the whole mesh each round (`amg.wgsl`). The coarse meshes are gathered here from the links' own strengths, now and again.
-use std::{collections::HashMap, fs, path::Path, time::Instant};
+use std::{collections::HashMap, fs, io::Write, path::Path, time::Instant};
 use wgpu::util::DeviceExt;
 
 const NONE: u32 = u32::MAX;
@@ -228,7 +228,10 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64, ea
     let mut was = floats(fetch(&u0, nc * 32));
     let heavy = 0.5 * floats(raw("fluid.bin", (g("last") as usize + 1) * 32)?)[1] as f64;                // half a density
     let (mut done, mut quiet, mut note) = (0usize, 0, String::new());
-    let mut log = String::new();
+    // read by streamwise/watch.py as it grows; runs that carry on in the same folder add to it
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(dir.join("rounds.txt")).map_err(|e| e.to_string())?;
+    let mut tell = |s: String| log.write_all(s.as_bytes()).map_err(|e| e.to_string());
+    tell(format!("run {tol:e} {ease}\n"))?;
     while done < most {
         let rebuild = matches!(done, 0 | 5 | 20 | 60) || done % 200 == 0;
         let batch = if done < 5 { 5 } else if done < 20 { 15 } else { (every - done % every).min(4_000_000 / nc.max(1) + 1) }.min(most - done);
@@ -273,7 +276,7 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64, ea
         }
         if done % every == 0 || done >= most {
             let now = floats(fetch(&u0, nc * 32));
-            if now.iter().any(|v| !v.is_finite()) { return Err(format!("the solution broke down by round {done}")); }
+            if now.iter().any(|v| !v.is_finite()) { tell(format!("broke {done}\n"))?; return Err(format!("the solution broke down by round {done}")); }
             // how far speed, pressure and heat moved in these rounds, against their own spread
             let mut s = [[0f64; 2]; 3];
             let mean = |i: usize| now.iter().skip(i).step_by(8).map(|v| *v as f64).sum::<f64>() / nc as f64;
@@ -286,7 +289,7 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64, ea
             s[1][1] += (heavy * s[0][1]).powi(2) / nc as f64;              // where pressure is all but even, against what the speed is worth
             let r = s.map(|v| if v[1] > 1e-30 { (v[0] / v[1]).sqrt() } else { 0.0 });
             note = format!("speed {:.1e} pressure {:.1e} heat {:.1e} moved in {every} rounds; mass left {:.1e} of {:.1e} in {inner}", r[0], r[1], r[2], c[4], c[3]);
-            log += &format!("{done} {:e} {:e} {:e} {:.1}\n", r[0], r[1], r[2], clock.elapsed().as_secs_f64());
+            tell(format!("{done} {:e} {:e} {:e} {:.1}\n", r[0], r[1], r[2], clock.elapsed().as_secs_f64()))?;
             if talk { eprintln!("  {done}: {note}, {:.1} s", clock.elapsed().as_secs_f64()); }
             quiet = if r.iter().all(|v| *v < tol) { quiet + 1 } else { 0 };
             was = now;
@@ -301,7 +304,8 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64, ea
     out.extend(state);
     out.extend(fetch(&fo, ne * 32));
     fs::write(dir.join(format!("out_{done:012}.bin")), out).map_err(|e| e.to_string())?;
-    fs::write(dir.join("rounds.txt"), log).map_err(|e| e.to_string())?;
-    println!("{} after {done} rounds, {:.1} s: {note}", if quiet >= 2 { "settled" } else { "stopped" }, clock.elapsed().as_secs_f64());
+    let end = if quiet >= 2 { "settled" } else { "stopped" };
+    tell(format!("{end}\n"))?;
+    println!("{end} after {done} rounds, {:.1} s: {note}", clock.elapsed().as_secs_f64());
     Ok(())
 }
