@@ -1,0 +1,7 @@
+/target
+__pycache__/
+.pytest_cache/
+.DS_Store
+/runs/
+/mechanisms/
+*.egg-info/

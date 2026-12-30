@@ -1,0 +1,92 @@
+"""One call from a part to an answer: ``streamwise.flow`` and ``streamwise.stress``, against exact answers and FluidForm's own solver."""
+import numpy as np
+import pytest
+
+import streamwise
+from streamwise import easy as E
+from tests.test_flow import pytestmark  # noqa: F401
+
+OIL = streamwise.Fluid("oil", 1000.0, 1e-2, 0.5, 100.0)                                    # Prandtl number 2
+
+
+def bore(P):
+    """Metal all round a 2 mm hole along x."""
+    return 1 - np.hypot(P[:, 1], P[:, 2])
+
+
+def test_pipe():
+    """A hole through a block: friction 64 / Re and Nusselt number 3.66, far enough in."""
+    r = streamwise.flow(bore, 0.25, fluid=OIL, box=((0, -1.2, -1.2), (24, 1.2, 1.2)))
+    a, b, Re = r.at(13), r.at(18), 50
+    f, Nu = (a["p"] - b["p"]) / 5e-3 * 2e-3 / 31.25, np.log((1 - a["warm"]) / (1 - b["warm"])) * Re * 2 * 2 / 4 / 5
+    print(r), print(f"f Re {f * Re:.2f} (64), Nu {Nu:.3f} (3.66), area {a['area'] * 1e6:.4f} (3.1416)")
+    assert r.settled and not r.turbulent and abs(r.lost) < 1e-3 and r.reynolds == pytest.approx(50, rel=0.02)
+    assert f * Re == pytest.approx(64, rel=0.04) and Nu == pytest.approx(3.66, rel=0.05) and a["area"] == pytest.approx(np.pi * 1e-6, rel=0.01)
+
+
+def test_void(tmp_path):
+    """The fluid's own shape, a FluidForm cylinder, with no box given and nothing else said."""
+    ff = pytest.importorskip("fluidform")
+    r = streamwise.flow(ff.Cylinder(1.0, 12.0), mdot=OIL.rho * 0.25 * np.pi * 1e-6, fluid=OIL, along="y", void=True, across=10)
+    print(r), r.draw(tmp_path / "void.png")
+    assert r.settled and r.speed == pytest.approx(0.25, rel=0.02) and (tmp_path / "void.png").stat().st_size > 1e4
+
+
+def test_turbulent():
+    """Water at Reynolds number 20,000 in a round hole, far enough in: friction against Petukhov, heat against Gnielinski."""
+    water, Re = streamwise.Fluid(), 2e4
+    U, Pr = Re * water.mu / water.rho / 2e-3, water.mu * water.cp / water.k
+    r = streamwise.flow(bore, U, box=((0, -1.2, -1.2), (40, 1.2, 1.2)), across=10)
+    a, b = r.at(24), r.at(36)
+    f = (a["p"] - b["p"]) / 12e-3 * 2e-3 / (0.5 * water.rho * U * U)
+    Nu = np.log((1 - a["warm"]) / (1 - b["warm"])) * Re * Pr * 2 / 4 / 12
+    f0 = (0.79 * np.log(Re) - 1.64) ** -2
+    Nu0 = f0 / 8 * (Re - 1000) * Pr / (1 + 12.7 * (f0 / 8) ** 0.5 * (Pr ** (2 / 3) - 1))
+    print(r), print(f"friction {f:.4f} ({f0:.4f}), Nu {Nu:.0f} ({Nu0:.0f})")
+    assert r.turbulent and r.mesh.layers and f == pytest.approx(f0, rel=0.1) and Nu == pytest.approx(Nu0, rel=0.1)
+
+
+def test_refusals():
+    with pytest.raises(ValueError, match="no fluid runs"):
+        streamwise.flow(lambda P: P[:, 0] - 2.0, 1.0, box=((0, 0, 0), (6, 2, 2)))
+    with pytest.raises(ValueError, match="how large"):
+        streamwise.flow(bore, 1.0)
+    with pytest.raises(ValueError, match="one of them"):
+        streamwise.flow(bore)
+
+
+def bar(P, n, push):
+    """A bar held at one end and loaded at the other, on voxels of 0.5 / n mm."""
+    grid = P.VoxelGrid(np.ones((40 * n, 8 * n, 8 * n), bool), (0.0, 0.0, 0.0), 0.5 / n)
+    end = lambda x: (lambda Q: np.abs(Q[:, 0] - x) - 0.01)
+    return grid, P.LoadCase().add(P.FixedSupport(end(0.0)), P.Force(end(20.0), push)).rasterise(grid)
+
+
+@pytest.mark.parametrize("push", [(100.0, 0, 0), (0, -20.0, 0)])
+def test_stress_against_fluidform(push):
+    """The same voxels and loads through FluidForm's solver and this one; how far the end moves, against FluidForm's own on voxels a third the size."""
+    P = pytest.importorskip("fluidform.physics")
+    (grid, loads), (g3, l3), ax = bar(P, 1, push), bar(P, 3, push), int(np.argmax(np.abs(push)))
+    a, b, fine = P.solve(grid, loads, P.PLA), E._solve(grid, loads, P.PLA, None, 1e-6), P.solve(g3, l3, P.PLA)
+    moved = [r.displacement[-1, :, :, ax].mean() for r in (a, b, fine)]
+    print(a), print(b), print("end moves", moved)
+    assert b.converged and moved[1] == pytest.approx(moved[2], rel=0.005)
+    mid = np.s_[10:30]
+    assert np.nanmax(np.abs(a.von_mises[mid] - b.von_mises[mid])) < 0.05 * np.nanmax(a.von_mises[mid])
+    assert np.nanmax(np.abs(a.stress[mid] - b.stress[mid])) < 0.05 * np.nanmax(a.von_mises[mid])
+    assert b.energy.sum() == pytest.approx(b.compliance / 2, rel=1e-3) and b.compliance == pytest.approx(fine.compliance, rel=0.005)
+
+
+def test_stress_part():
+    """A FluidForm part straight through: a plate with a hole, pulled, with a speck held by nothing left out."""
+    P, ff = pytest.importorskip("fluidform.physics"), pytest.importorskip("fluidform")
+    part = ff.Box((0, 0, 0), (20, 10, 1.5))                                          # half sizes
+    part.subtraction(ff.Cylinder(4.0, 10.0, orientation=(2 ** -0.5, 0, 0, 2 ** -0.5)))
+    part.union(ff.Cylinder(1.2, 1.0))
+    case = P.LoadCase().add(P.FixedSupport(lambda Q: Q[:, 0] + 19.6), P.Force(lambda Q: 19.6 - Q[:, 0], (300.0, 0, 0)))
+    with pytest.warns(UserWarning, match="not joined"):
+        b = streamwise.stress(part, case, P.PLA, cell=0.5)
+    a = P.analyse(part, case, P.PLA, cell=0.5)
+    print(a), print(b)
+    assert a.unsupported == b.unsupported > 0 and b.max_displacement == pytest.approx(a.max_displacement, rel=0.03)
+    assert b.percentile_von_mises() == pytest.approx(a.percentile_von_mises(), rel=0.05) and (b.owner == a.owner).all()

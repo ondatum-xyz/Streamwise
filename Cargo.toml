@@ -1,0 +1,14 @@
+[package]
+name = "streamwise"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+wgpu = { version = "26", default-features = false, features = ["metal", "vulkan", "wgsl"] }
+pollster = "0.4"
+bytemuck = "1"
+
+[profile.release]
+opt-level = 3
+
