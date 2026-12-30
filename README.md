@@ -81,8 +81,10 @@ set of dimensions and ranks them; it changes no design. The gas has one fixed ga
 |---|---|---|
 | Mach 2.5 on a 15 degree wedge, shock refined | 2.4676 | 2.4680 |
 | Mach 2.5 on a 15 degree cone, shock refined | 1.8054 | 1.8052 |
-| Flat plate friction, Mach 2, y+ 1 / 10 / 40 | -4 / +9 / 0 % | Van Driest II |
-| Flat plate friction, Mach 5, cooled, y+ 1 / 8 | -5 / -12 % | Van Driest II |
+| Flat plate friction, Mach 2, y+ 1 / 10 / 40 | +7 / +17 / +5 % | Van Driest II |
+| Flat plate friction, Mach 5, cooled, y+ 1 / 8 | +2 / -3 % | Van Driest II |
+| Flat plate friction, y+ 2 against 0.3, Mach 2 and 5 | +1, -2 % | the same model on finer cells |
+| Temperature of an unheated wall as a recovery factor, Mach 2 and 5, y+ 1 | 0.87, 0.85 | about 0.89 |
 | Cone nozzle, no friction, thrust efficiency | 0.987 | 0.985 (one-dimensional, less spreading) |
 
 | 15 degree cone nozzle, y+ 1, by start | climb | smooth | line |
@@ -118,7 +120,7 @@ Small laminar nozzles (throat Reynolds number 60,000) settle slowly: 120,000 ste
 | Quarter nozzle cut from a distance field, no friction, 38,000 and 174,000 cells | flow and thrust within 0.2 % | 2D, refined |
 
 A `Cut` mesh carries wall layers of its own, so heat and friction can be read on it. A Mach 5 plate tilted through the cubes reads
-4 to 5 % low against Van Driest II, a Mach 2 plate 8 to 9 % low; a layered nozzle slice gives flow -0.2 %, thrust -0.4 % and throat heat +1 %
+4 to 5 % low against Van Driest II, a Mach 2 plate 8 to 9 % low (both before omega's change, see Liquids, which lifts friction); a layered nozzle slice gives flow -0.2 %, thrust -0.4 % and throat heat +1 %
 against the 2D solver, but 10 to 13 % more heat at the chamber end. Without layers, heat on a `Cut` mesh is wrong (56 % high at a throat).
 
 Three helpers for both kinds of case:
@@ -163,10 +165,12 @@ enthalpy (`src/liquid.wgsl`, `src/simple.wgsl`, `src/amg.wgsl`). `run` stops at 
 
 - **Rough walls: keep the first cell above the sand grains**, y+ of at least 1.7 ks+. A finer first cell reads the friction low.
 - **Omega beside a wall falls as 1 / y2**, and straight lines between cells spread too much of it: friction then read an eighth low with the first
-  cell at y+ 1, and only a cell at 0.05 cured it. Here omega^-1/2 is taken as straight instead (`src/simple.wgsl`). The gas solvers
-  (`step`, `mesh`, `mesh3`) still use straight lines and have not been checked for this.
+  cell at y+ 1, and only a cell at 0.05 cured it. Here omega^-1/2 is taken as straight instead (`src/simple.wgsl`). So do the
+  gas solvers for fitted and 3D meshes (`mesh`, `mesh3`): straight lines read plate friction 4 to 7 % and a nozzle's throat heat 7 to 8 % low.
+  `step` leans on its wall law and keeps straight lines.
 - Turbulence carries heat by Kays's turbulent Prandtl number, 0.85 + 0.7 / Pe_t. In one dimension that puts SST within about 6 % of Gnielinski for
   Prandtl numbers 0.7 to 20, and 10 to 17 % low at 100.
+  The gas solvers keep a plain 0.85: Kays's number took the recovery factor of an unheated wall from 0.87 to 0.92 at Mach 2, past the measured 0.89.
 - `run` starts at `ease=0.8` and starts again with less if it breaks down. With `W=None` the start is a smooth one that loses no mass.
 - `loss` in `write`: what a swirler or screen takes, in dynamic pressures a metre. `streamwise.foam` reads an OpenFOAM case's own cells.
 - **Moving walls**: `drift` in `write` gives each wall face a speed of its own. **Turning parts**: `spin=(0, 0, w)` turns the mesh and every wall

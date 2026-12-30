@@ -238,11 +238,18 @@ fn flux(@builtin(global_invocation_id) h: vec3<u32>) {
     o.f -= vec4(0.0, tau); o.e -= dot(tau, v) + de * q.g * q.R / (q.g - 1.0) * (Tb - Ta) / dn;
     if (q.turb == 1u) {
       let sg = vec2(mix(1.0, 0.85, F1), mix(0.856, 0.5, F1));
-      ko -= (vec2(mu) + sg * mt) * (kb - ka) / dn;
+      ko -= (vec2(mu) + sg * mt) * vec2(1.0, steep(ka.y, kb.y, s)) * (kb - ka) / dn;
     }
     fast += 2.0 * (mu / q.Pr + mt / PRT) * q.g / (min(wa.a.x, wb.a.x) * dn);
   }
   Fo[2u * e] = o.f; Fo[2u * e + 1u] = vec4(o.e, o.p, ko); Fs[e] = fast;
+}
+
+// Beside a wall omega falls as 1 / y2, too steep for straight lines between cells (see simple.wgsl): omega^-1/2 is straight there instead
+fn curl(w: f32) -> f32 { return 1.0 / sqrt(w); }
+fn steep(wa: f32, wb: f32, s: f32) -> f32 {               // the true spreading through a face against the straight line's
+  let a = curl(wa); let b = curl(wb); let f = mix(a, b, s);
+  return 2.0 * (a / f) * (a / f) * (b / f) * (b / (a + b));
 }
 
 // Friction from the speed sp at y+ per unit friction speed `per`, by Reichardt's law, good from the wall itself out through the log layer
@@ -269,7 +276,7 @@ fn step(@builtin(global_invocation_id) h: vec3<u32>) {
   let c = h.x + h.y * ROW; if (c >= q.nc) { return; }
   let w = at(c); let vel = w.a.yzw; let rho = w.a.x; let vol = C[c].x; let T = temp(w); let a = sqrt(q.g * w.p / rho);
   var f = vec4(0.0); var fe = vec3(0.0); var fast = 0.0;
-  var sink = 0.0; var ksink = 0.0; var ww = 0.0; var pk = N[c].z;
+  var sink = 0.0; var ksink = 0.0; var ww = 0.0; var pk = N[c].z; let g0 = curl(tk(c).y); var gs = vec2(g0);
   for (var m = Pt[c]; m < Pt[c + 1u]; m++) {
     let e = Ad[m].x; let i = Fi[e]; let n = Fn[e].xyz; let ar = Fn[e].w;
     if (i.z == WALL || i.z == SLIP) {
@@ -298,6 +305,7 @@ fn step(@builtin(global_invocation_id) h: vec3<u32>) {
       }
       continue;
     }
+    if (q.turb == 1u && Ad[m].y != NONE) { let g = mix(g0, curl(tk(Ad[m].y & ~(TURN | BACK)).y), select(1.0 - Fd[e].w, Fd[e].w, i.x == c)); gs = vec2(min(gs.x, g), max(gs.y, g)); }
     let sg = select(-1.0, 1.0, i.x == c) * ar;
     let fo = Fo[2u * e]; let fp = Fo[2u * e + 1u];
     var push = fo.yzw + (fp.y - w.p) * n;
@@ -319,7 +327,8 @@ fn step(@builtin(global_invocation_id) h: vec3<u32>) {
   u.x = max(u.x, 1e-3);
   ue.x = max(ue.x, 0.5 * dot(u.yzw, u.yzw) / u.x + 1e-3 / (q.g - 1.0));
   if (q.turb == 1u) {
-    let om = tk(c).y; let bt = mix(0.0828, 0.075, N[c].y);
+    let om = tk(c).y; let r = min(0.5 * (gs.y - gs.x) / g0, 0.6); let r1 = 1.0 - r * r;
+    let bt = mix(0.0828, 0.075, N[c].y) * (1.0 + r * r / 3.0) / (r1 * r1 * r1);       // the mean of omega2 across the cell
     var k = ue.yz + dt * (vol * fe.yz + vec2(pk, N[c].w));
     k = max(k, vec2(0.0)) / vec2(1.0 + dt * (BS * om + ksink), 1.0 + dt * bt * om);
     if (STAGE == 1u) { k = 0.5 * (oe.yz + k); }
