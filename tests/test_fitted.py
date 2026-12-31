@@ -22,6 +22,25 @@ def test_cone(tmp_path):
     assert a["Cf_efficiency_vac"] == pytest.approx((gain * cone + end) / a["Cf_vac_ideal"], abs=0.01)
 
 
+def test_field(tmp_path):
+    """The answer read back in space: the same mass flow through every station, no swirl, the still axis, and metal where the wall is."""
+    x, r = contour()
+    m = F.solve(tmp_path, x, r, across=12, refine=1, yplus=40, **GAS | dict(Pa=101325.0))
+    f = F.Field(tmp_path, m, along="z")
+    R = 8314.462618 / GAS["W"]
+    for at in np.linspace(x[0], x[-1], 7)[1:-1] * 1e3:
+        end = np.interp(at, x * 1e3, r * 1e3)
+        s = (np.arange(2000) + 0.5) / 2000 * end
+        q = f.near(np.c_[0.6 * s, 0.8 * s, 0 * s + at])
+        flow = (q["p"] * 1e5 / (R * q["temperature"]) * q["v"][:, 2] * 2 * np.pi * s).sum() * end / 2000 * 1e-6
+        assert flow == pytest.approx(f.report["mdot"], rel=0.01) and (q["gap"] > 0).all()
+        assert np.allclose(q["v"][:, 0] * 0.8, q["v"][:, 1] * 0.6)
+        assert (f.near([[0, end + 0.5, at]])["gap"] < 0).all()
+    axis = f.near(np.c_[np.zeros((50, 2)), np.linspace(f.box[0][2], f.box[1][2], 52)[1:-1]])
+    assert (axis["mach"] > 0.01).all() and np.allclose(axis["v"][:, :2], 0) and axis["mach"].max() > 2
+    assert "Mach" in str(f) and f.settled
+
+
 def test_layers_and_start(tmp_path):
     """Wall layers at y+ 1: in balance, settled, and the same whichever way it began, the better starts sooner."""
     got = {}

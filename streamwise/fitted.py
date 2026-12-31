@@ -336,6 +336,51 @@ def report(out, m):
     return a | {k: n[k] for k in ("Re_throat", "cells", "across", "eps", "Pa", "air", "layers")}
 
 
+class Field:
+    """A solved nozzle and its jet as a flow in space, to ask at any point or to draw: ``near`` as the result of ``streamwise.flow`` has it.
+
+    The nozzle's axis lies along ``along``, its stations at the x they were given, in mm. ``jet``: how much of the jet to show, in exit diameters."""
+    fields = {"mach": ("Mach", ""), "pressure": ("pressure", "bar"), "temperature": ("temperature", "K")}
+
+    def __init__(self, out, m, along="x", jet=4.0):
+        from scipy.interpolate import LinearNDInterpolator
+        from scipy.spatial import cKDTree
+        n, s = json.loads((Path(out) / "nozzle.json").read_text()), G.Saved(out, m)
+        self.report, self.axis = report(out, m), "xyz".index(along)
+        self.settled, self.width = bool(self.report["settled"]), 2e3 * n["rt"]
+        x, r = np.asarray(n["x"]) * 1e3, np.asarray(n["r"]) * 1e3
+        far, wide = x[-1] + jet * 2 * r[-1], 1.02 * max(r.max(), 1.6 * r[-1])
+        lo, hi = np.full(3, -wide), np.full(3, wide)
+        lo[self.axis], hi[self.axis] = x[0] + 1e-3 * (x[-1] - x[0]), min(far, m.at[:, 0].max() * 1e3)
+        self.box = lo, hi
+        U = np.c_[s.W[:, 1:3] * 1e3, s.mach, s.W[:, 3] * 10, s.T * 1e3]             # m/s, bar, K
+        edge = np.flatnonzero(m.kind != G.INNER)                                     # the rim too, with its cells' values: no triangle then spans the metal
+        core = np.flatnonzero(m.at[:, 1] < 0.2 * n["rt"])                            # and the middle's cells again across the axis, where no face lies
+        self._read = LinearNDInterpolator(np.r_[m.at, m.mid[edge], m.at[core] * (1, -1)] * 1e3, np.r_[U, U[m.a[edge]], U[core] * (1, -1, 1, 1, 1)], fill_value=0.0)
+        self._wall, self._end = (x, r), x[-1]
+        q = np.linspace(x[0], x[-1], 20001)
+        self._tree = cKDTree(np.c_[q, np.interp(q, x, r)])
+        self.speed = float(U[m.at[:, 0] < n["x"][0] + 0.2 * n["rt"], 0].mean())
+
+    def near(self, points):
+        """At ``points`` [mm], (n, 3): velocity ``v`` [m/s], ``mach``, pressure ``p`` [bar], ``temperature`` [K], and ``gap``, the distance to the nozzle's wall [mm],
+        below 0 outside the bore, where the metal is and nothing was solved. Straight lines between the cells."""
+        P = np.asarray(points, float).reshape(-1, 3)
+        x, side = P[:, self.axis], np.delete(np.arange(3), self.axis)
+        r = np.hypot(*P[:, side].T)
+        gap = self._tree.query(np.c_[x, r], workers=2)[0]
+        gap = np.where(x > self._end, np.where(r > self._wall[1][-1], x - self._end, gap), np.where(r < np.interp(x, *self._wall), gap, -gap))
+        q = self._read(np.c_[x, r])
+        v = np.empty((len(P), 3))
+        v[:, self.axis], v[:, side] = q[:, 0], q[:, 1:2] * P[:, side] / np.maximum(r, 1e-12)[:, None]
+        return dict(v=v, mach=q[:, 2], p=q[:, 3], temperature=q[:, 4], gap=gap)
+
+    def __str__(self):
+        a = self.report
+        return (f"Mach {a['exit_mach_mean']:.2f} at the exit ({a['exit_mach_ideal']:.2f} in one-dimensional flow), exit pressure {a['exit_p_mean'] / 1e5:.2f} bar, "
+                f"{a['mdot']:.3g} kg/s, thrust {a['thrust']:.3g} N, {a['cells']:,} cells" + ("" if self.settled else ", NOT settled"))
+
+
 def draw(out, m, picture, title="", lines=True):
     import matplotlib
     matplotlib.use("Agg")

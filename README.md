@@ -62,6 +62,9 @@ set of dimensions and ranks them; it changes no design. The gas has one fixed ga
     m = fitted.solve(out, x, r, Pc=2e6, Tc=3000, W=25, gamma=1.2, Pa=101325, yplus=1, refine=1, coarse=2)
     print(fitted.report(out, m)); fitted.draw(out, m, "mach.png")
 
+`fitted.Field(out, m, along="x")` is the same answer as a flow in space: `near(points)` [mm] gives velocity, Mach number, pressure and
+temperature anywhere in the bore and the jet, for drawing it on a model.
+
 `streamwise/mesh.py` and `src/mesh.wgsl` solve on cells that follow the wall, in place of the cut grid above.
 
 - **Wall layers.** `yplus` sets the first cell and `grow` each layer over the last. 1 resolves the layer (what heat flux wants);
