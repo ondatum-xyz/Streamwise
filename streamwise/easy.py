@@ -109,10 +109,11 @@ class Flow:
     saved: object = field(repr=False)
     axis: int = field(repr=False)
     hi: np.ndarray = field(repr=False)
+    swing: float = 0.0                # not settled and going round a level, not towards one: how far either side of it, as a share
 
     def __str__(self):
         return (f"pressure drop {self.drop / 1e5:.4g} bar at {self.mdot:.4g} kg/s, film coefficient {self.film:.4g} W/m2/K; {'turbulent' if self.turbulent else 'laminar'}, "
-                f"Reynolds number {self.reynolds:.0f}; {self.cells:,} cells, {'settled' if self.settled else 'NOT settled'} in {self.rounds} rounds, {self.seconds:.0f} s")
+                f"Reynolds number {self.reynolds:.0f}; {self.cells:,} cells, {'settled' if self.settled else f'NOT settled, swinging {100 * self.swing:.2g} % either way,' if self.swing else 'NOT settled'} in {self.rounds} rounds, {self.seconds:.0f} s")
 
     def at(self, x):
         """Across the flow at ``x`` [mm]: area [m2], mean pressure ``p`` [Pa] and how ``warm`` the flow is."""
@@ -167,13 +168,28 @@ class Flow:
         return Path(to)
 
 
+def _swing(seen, looks=8):
+    """How a solve that did not settle was moving, from the (pressure drop, warmth) it showed each time it was looked at. A figure that turned back three times or more
+    over the last ``looks`` is going round a level, not towards one: a flow that does not hold steady, which more rounds or a finer mesh will not settle. Gives how far
+    either side of that level the figures went, as a share of it; 0 if any of them is still on its way, or there were too few looks to say."""
+    v = np.array(seen[-looks:], float)
+    if len(v) < 6:
+        return 0.0
+    half = 0.5 * np.ptp(v, axis=0) / np.maximum(np.abs(v.mean(0)), [1e-30, 0.01])
+    d = np.diff(v, axis=0)
+    turns, moving = (d[1:] * d[:-1] < 0).sum(0), half > 1e-3
+    return float(half[moving].max()) if moving.any() and (turns[moving] >= 3).all() else 0.0
+
+
 def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, void=False, across=16, sides="slip", turbulent=None, rounds=3000, keep=None, watch=False):
     """Steady flow of a liquid through a part, with the walls held at one temperature.
 
     ``shape``: a FluidForm object, a list of them, or ``f(points) -> sdf`` [mm]: the metal, or with ``void`` the fluid itself. ``speed`` [m/s] or ``mdot`` [kg/s] in at
     the low end of ``along``. ``box`` [mm]: what part of it to solve; by default all. ``across``: the smallest cells to a passage's width, the one setting of accuracy:
     double it and see whether the answer moves. ``sides`` of the box: "slip" (cut from something larger) or "wall". ``turbulent``: by the Reynolds number unless said.
-    ``keep``: a folder for the case, else none is kept. ``watch``: a page in the browser that shows it settle, live."""
+    ``keep``: a folder for the case, else none is kept. ``watch``: a page in the browser that shows it settle, live.
+
+    A flow that does not hold steady has no one answer to find: it is warned of, ``settled`` is False and ``swing`` says how far the figures went either side of their level."""
     from .shape import field as sdf
     from .watch import Watch
     if (speed is None) == (mdot is None):
@@ -210,6 +226,7 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
         except ValueError as no:
             warnings.warn(f"no wall layers on this shape ({no}): pressure drop and heat may be a third high")
     w, start, last, done, still = L.Fluid.constant(fluid.rho, fluid.mu, fluid.k, fluid.cp, 300, 60), {}, None, 0, False
+    seen = []
     with tempfile.TemporaryDirectory() as d:
         d = keep or d
         eye = Watch(d) if watch else None
@@ -222,14 +239,19 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
                 now = np.array([np.average(s.push[i], weights=A[i]) - np.average(s.push[o], weights=A[o]), (s.through(o)[3] - 300) / 10])
                 still = said.startswith("settled") or last is not None and (np.abs(now - last) <= 1e-3 * np.maximum(np.abs(now), [1e-30, 0.01])).all()
                 last, start = now, dict(W=np.c_[s.v, s.p, s.T], K=s.K)
+                seen.append(now)
         finally:
             if eye:
                 eye.close("stopped, still moving" if not still else "settled" if said.startswith("settled") else "settled, as pressure drop and heat hold steady")
     warm, area = min(max(now[1], 0.0), 1 - 1e-9), A[wall].sum()
-    if not still:
+    swing = 0.0 if still else _swing(seen)
+    if swing:
+        warnings.warn(f"the flow does not hold steady: pressure drop and heat swing {100 * swing:.2g} % either side of a level and were still doing so after {done} rounds. "
+                      "More rounds or a finer mesh will not settle it, and each mesh gives its own figures: these are the last ones")
+    elif not still:
         warnings.warn(f"pressure drop or heat still moving after {done} rounds")
     return Flow(float(now[0]), float(mdot), float(speed), float(warm), float(mdot * fluid.cp * -math.log(1 - warm) / area) if area else 0.0, float(area), float(wide / MM), float(Re),
-                bool(turbulent), bool(still), float(1 + s.mass[o].sum() / s.mass[i].sum()), m.n, done, time.perf_counter() - t0, m, s, axis, hi * MM)
+                bool(turbulent), bool(still), float(1 + s.mass[o].sum() / s.mass[i].sum()), m.n, done, time.perf_counter() - t0, m, s, axis, hi * MM, swing)
 
 
 # ---- stress

@@ -63,6 +63,51 @@ def test_turbulent():
     assert r.turbulent and r.mesh.layers and f == pytest.approx(f0, rel=0.1) and Nu == pytest.approx(Nu0, rel=0.1)
 
 
+def gyroid(P, cell=7.0, level=0.32, x0=5.0, x1=26.0):
+    """The metal round one of a gyroid's two labyrinths, 7 mm cells, three of them between open ends: the section of FluidForm's printed heat exchanger that it
+    checks in OpenFOAM (Examples/Advanced/example_heat_exchanger.py). The other labyrinth and the wall between are metal here."""
+    f = 2 * np.pi / cell
+    x, y, z = (P * f).T
+    g = np.sin(x) * np.cos(y) + np.sin(y) * np.cos(z) + np.sin(z) * np.cos(x)
+    return np.maximum((-level - g) / (1.5 * f), np.maximum(x0 - P[:, 0], P[:, 0] - x1))
+
+
+GYROID = dict(box=((0, 0, 0), (31, 14, 14)), along="x")
+SPEED = 0.027358                                                                           # that exchanger's 2 L/min, over the section's whole face
+
+
+def test_gyroid_slow():
+    """A gyroid at a tenth of the exchanger's speed, where the flow holds steady (Reynolds number 50; a tenth of water's conductivity, so that it warms as much as at
+    the full speed): it settles, and a mesh with cells two thirds the size gives the same pressure drop and nearly the same heat."""
+    thick = streamwise.Fluid("water, a tenth as conductive", 992.2, 0.653e-3, 0.0631, 4179.0)
+    got = []
+    for across in (24, 32):                                                            # the open ends count toward the width: 0.30 and 0.22 mm cells on the wall
+        r = streamwise.flow(gyroid, SPEED / 10, fluid=thick, across=across, **GYROID)
+        a, b = r.at(8.5), r.at(22.5)
+        got.append((a["p"] - b["p"], np.log((1 - a["warm"]) / (1 - b["warm"]))))
+        print(r), print(f"across {across}: {got[-1][0]:.4f} Pa and {got[-1][1]:.4f} transfer units over two cells, wall {r.area * 1e6:.0f} mm2 (2011 in OpenFOAM's mesh)")
+        assert r.settled and not r.swing and not r.turbulent and abs(r.lost) < 1e-3 and r.area == pytest.approx(2.011e-3, rel=0.02)
+    assert got[1][0] == pytest.approx(got[0][0], rel=0.01) and got[1][1] == pytest.approx(got[0][1], rel=0.06)
+
+
+def test_gyroid_swings():
+    """The same gyroid at the exchanger's own speed (Reynolds number 500) does not hold steady, and flow says so in place of an answer to trust. FluidForm's steady
+    OpenFOAM case reads 35.6 Pa and 0.342 transfer units between these planes; here each finer mesh reads higher, through those figures and on (README)."""
+    with pytest.warns(UserWarning, match="does not hold steady"):
+        r = streamwise.flow(gyroid, SPEED, across=24, **GYROID)
+    print(r)
+    assert not r.settled and 0.002 < r.swing < 0.1 and "swinging" in str(r)
+
+
+def test_swing():
+    """Told apart from what was looked at: round a level, on its way to one, and too few looks to say."""
+    t = np.arange(12)
+    assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 + 0.004 * np.sin(2.0 * t)]) == pytest.approx(0.4 / 30, rel=0.01)
+    assert E._swing(np.c_[30 + 0.4 * t, 0.4 + 0.004 * np.sin(2.0 * t)]) == 0                 # the drop still climbing
+    assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 * (1 + 1e-5 * t)]) == pytest.approx(0.4 / 30, rel=0.01)     # the heat at rest counts for nothing either way
+    assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 + 0 * t][:5]) == 0
+
+
 def test_refusals():
     with pytest.raises(ValueError, match="no fluid runs"):
         streamwise.flow(lambda P: P[:, 0] - 2.0, 1.0, box=((0, 0, 0), (6, 2, 2)))

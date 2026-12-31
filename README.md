@@ -44,6 +44,21 @@ The two channels took 75 and 93 s, sharing the GPU, against 4 and 10 minutes in 
 A sharp-edged step in a pipe did not settle in 3,000 rounds (108 s) and said so. Square-edged holes need `across=24` or more (`docs/classics.md`), and wall layers do not go round their edges. There is no counterpart of
 FluidForm's two-fluid conjugate heat case (`export_cht_case`).
 
+**A gyroid, and a flow that does not hold steady.** `tests/test_fluidform.py` solves one labyrinth of the gyroid in FluidForm's printed heat exchanger (7 mm cells,
+three of them between open ends), the section FluidForm checks in OpenFOAM. At a tenth of the exchanger's speed (Reynolds number 50) it settles in 500 rounds and the mesh
+hardly matters. At the exchanger's own speed (Reynolds number 500) it never settles: pressure drop and heat go round a level, a few per cent either side, and each finer
+mesh reads higher, through OpenFOAM's steady figures and on. `flow` now says which of the two a solve that did not settle was doing: its warning reads "does not hold
+steady" and `r.swing` gives how far the figures went. There is no solve in time for liquids yet, so at that speed there is no figure here to trust.
+
+| Between planes two cells apart | Smallest cells, mm | Pressure drop, Pa | Transfer units | Settled |
+|---|---|---|---|---|
+| A tenth of the speed, `across=16`, 24, 32 | 0.44, 0.30, 0.22 | 0.8365, 0.8345, 0.8340 | 0.214, 0.247, 0.255 | yes |
+| The exchanger's speed, `across=16`, 24, 32, 48 | 0.44, 0.30, 0.22, 0.15 | 21.4, 28.2, 32.4, 36.9 | 0.235, 0.314, 0.367, 0.413 | only the first |
+| OpenFOAM, steady, at that speed | 0.125 | 35.6 | 0.342 | |
+
+The open ends count toward the passage's width, so `across` is about twice what the gyroid alone would need; and `across=12` and 16 make the same mesh here, the cubes
+being fitted to the box.
+
 ## Nozzles, and FluidForm models
 
     from streamwise import nozzle, shape
