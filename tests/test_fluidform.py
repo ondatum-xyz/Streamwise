@@ -22,6 +22,14 @@ def test_pipe():
     print(r), print(f"f Re {f * Re:.2f} (64), Nu {Nu:.3f} (3.66), area {a['area'] * 1e6:.4f} (3.1416)")
     assert r.settled and not r.turbulent and abs(r.lost) < 1e-3 and r.reynolds == pytest.approx(50, rel=0.02)
     assert f * Re == pytest.approx(64, rel=0.04) and Nu == pytest.approx(3.66, rel=0.05) and a["area"] == pytest.approx(np.pi * 1e-6, rel=0.01)
+    t, R = np.random.default_rng(0).uniform(0, 2 * np.pi, 4000), np.sqrt(np.linspace(0, 0.98, 4000))
+    q = r.near(np.c_[np.full(4000, 15.0), R * np.cos(t), R * np.sin(t)])                    # the speed's parabola, and pressure even across the hole
+    off = q["v"][:, 0] - 0.5 * (1 - R ** 2)
+    print(f"near: speed off by {np.abs(off).max():.4f} at most of 0.5 m/s, across {np.abs(q['v'][:, 1:]).max():.1e}, pressure {np.ptp(q['p']):.3f} of {r.drop:.1f} Pa")
+    v = r.near(np.c_[np.full(4000, 15.03), np.linspace(-0.95, 0.95, 4000), np.full(4000, 0.03)])["v"][:, 0]
+    assert np.abs(np.diff(v)).max() < 0.002                                                   # no steps from cell to cell (0.0005 is the parabola's own)
+    assert np.abs(off).max() < 0.02 and np.abs(q["v"][:, 1:]).max() < 0.01 and q["p"].mean() == pytest.approx(r.at(15)["p"], rel=0.01)
+    assert np.abs(q["gap"] - (1 - R)).max() < 1e-9 and np.allclose(r.box, ((0, -1.2, -1.2), (24, 1.2, 1.2)), atol=0.1)
 
 
 def test_void(tmp_path):
@@ -61,6 +69,11 @@ def test_turbulent():
     Nu0 = f0 / 8 * (Re - 1000) * Pr / (1 + 12.7 * (f0 / 8) ** 0.5 * (Pr ** (2 / 3) - 1))
     print(r), print(f"friction {f:.4f} ({f0:.4f}), Nu {Nu:.0f} ({Nu0:.0f})")
     assert r.turbulent and r.mesh.layers and f == pytest.approx(f0, rel=0.1) and Nu == pytest.approx(Nu0, rel=0.1)
+    P = np.random.default_rng(0).random((60000, 3)) * (40, 2, 2) - (0, 1, 1)
+    q = r.near(P[np.hypot(P[:, 1], P[:, 2]) < 1])                                             # the thin cells at the wall, steep as they are, throw nothing past the cells' own range
+    v, most = q["v"][:, 0], r.saved.v[:, 0].max()
+    print(f"near: speed {v.min():.2f} to {v.max():.2f} m/s, the cells' own at most {most:.2f}, mean {v.mean():.2f} of {U:.2f}")
+    assert v.max() < 1.02 * most and v.min() > -0.05 * U and v.mean() == pytest.approx(U, rel=0.03)
 
 
 def test_refusals():

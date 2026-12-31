@@ -3,7 +3,7 @@
     import streamwise
     r = streamwise.flow(part, 3.0, along="y")                    # water at 3 m/s through a FluidForm part, along y
     r = streamwise.flow(void, mdot=0.1, fluid=streamwise.Fluid.of("ethanol", 300, 20e5), void=True)       # or give the fluid's own shape
-    print(r); r.drop, r.film, r.at(12.0); r.draw("flow.png")
+    print(r); r.drop, r.film, r.at(12.0); r.near(points); r.draw("flow.png")
     s = streamwise.stress(part, case, material); print(s)        # a fluidform.physics LoadCase, solved on the GPU
 
 Lengths are FluidForm's, mm; the rest SI, but N and MPa in stress."""
@@ -109,6 +109,7 @@ class Flow:
     saved: object = field(repr=False)
     axis: int = field(repr=False)
     hi: np.ndarray = field(repr=False)
+    _near: tuple = field(default=None, repr=False)
 
     def __str__(self):
         return (f"pressure drop {self.drop / 1e5:.4g} bar at {self.mdot:.4g} kg/s, film coefficient {self.film:.4g} W/m2/K; {'turbulent' if self.turbulent else 'laminar'}, "
@@ -139,6 +140,32 @@ class Flow:
         near = lambda v: v[who] + (m.slope(v)[who] * d).sum(1)
         p, u, T = near(s.p), np.maximum(near(s.v[:, ax]), 0), np.clip(near(s.T), 300, 310)
         return dict(x=float(x), area=float(open_.sum() * f * f), p=float(np.average(p, weights=open_)), warm=float(np.average(T, weights=open_ * u) - 300) / 10)
+
+    @property
+    def box(self):
+        """The box that was solved, (lowest corner, highest corner) [mm]."""
+        return self.mesh.lo / MM, self.hi / MM
+
+    def near(self, points):
+        """The flow at ``points`` [mm], (n, 3): velocity ``v`` [m/s], pressure ``p`` [Pa], how ``warm`` it is (0 to 1) and ``gap``, the distance to the nearest wall
+        [mm], below 0 in the metal. Between cells it runs smoothly through the nearest eight; in the metal, more than a cell from the fluid, all but ``gap`` is 0."""
+        P, m, s = np.asarray(points, float).reshape(-1, 3) * MM, self.mesh, self.saved
+        if self._near is None:
+            from scipy.spatial import cKDTree
+            U = np.c_[s.v, s.p, (s.T - 300) / 10]
+            self._near = cKDTree(m.at), U, m.slopes(U[:, :3]), np.stack([m.slope(U[:, 3]), m.slope(U[:, 4])], 1)
+        tree, U, dv, dq = self._near
+        gap, out = np.asarray(m.field(P), float), np.zeros((len(P), 5))
+        by = np.flatnonzero(gap > -m.h)
+        P = P[by]
+        far, who = tree.query(P, k=min(9, m.n), workers=2)
+        step, far = P[:, None] - m.at[who], np.maximum(far, 1e-6 * m.h)
+        w = (1 / far - 1 / far[:, -1:]) ** 2 + 1e-9 / far[:, -1:] ** 2                 # nothing left of a cell by the time another takes its place: no steps
+        a = np.concatenate([np.einsum("nkij,nkj->nki", d[who], step) for d in (dv, dq)], 2)
+        size = lambda v: np.linalg.norm(v[..., :3], axis=2)                             # a cell's slope can stop its flow, not turn it round: steep at a wall, it would
+        a[..., :3] *= np.minimum(1, size(U[who]) / np.maximum(size(a), 1e-30))[..., None]
+        out[by] = ((U[who] + a) * (w / w.sum(1, keepdims=True))[..., None]).sum(1)
+        return dict(v=out[:, :3], p=out[:, 3], warm=np.clip(out[:, 4], 0, 1), gap=gap / MM)
 
     def walls(self):
         """The part's walls where the fluid touches them, a row for each face: ``at`` [mm], ``n`` pointing out of the fluid, ``area`` [m2], pressure ``p`` [Pa] and
