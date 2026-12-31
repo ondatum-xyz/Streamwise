@@ -102,8 +102,12 @@ class Mesh:
             step[self.far < 0] = step[self.far < 0] @ self.spin                       # as the cell itself sees it
         step -= (self.level_with[face] * (step * self.up[cell]).sum(1))[:, None] * self.up[cell]     # each sees the others along its own wall
         w = ok / np.maximum((step * step).sum(1), 1e-300)
+        del o, q, first, inn, dn, far, edge, other, ok, shift
         A = np.stack([np.bincount(cell, w * step[:, i] * step[:, j], self.n) for i in range(3) for j in range(3)], 1).reshape(-1, 3, 3)
-        sh = np.einsum("nab,nb->na", np.linalg.pinv(A, rcond=0.02, hermitian=True)[cell], w[:, None] * step)
+        A, sh = np.linalg.pinv(A, rcond=0.02, hermitian=True), np.empty_like(step)
+        for i in range(0, len(cell), 1_000_000):
+            g = slice(i, i + 1_000_000)
+            sh[g] = np.einsum("nab,nb->na", A[cell[g]], w[g, None] * step[g])
         self.share = sh if J is None else np.einsum("nba,nb->na", np.linalg.inv(J)[cell], sh)
 
     def gap(self):
@@ -246,21 +250,35 @@ CORNER = np.array(list(np.ndindex(2, 2, 2)))
 
 
 class Cut(Mesh):
-    def __init__(self, field, lo, hi, h, deep=2, sides=None, wall=WALL, size=None, inside=None, margin=2.0, chunk=400_000, layers=None, spots=None):
+    def __init__(self, field, lo, hi, h, deep=2, sides=None, wall=WALL, size=None, inside=None, margin=2.0, chunk=400_000, layers=None, spots=None, near=None, sharp=0):
         """``size(P)``: largest cell wanted at a point, for refinement away from walls; ``spots``: the same as
         ``(points, sizes)``, as ``want`` finds them from an answer. ``sides``: kind of the box's ``SIDES``, SLIP unless
         said, a number or a function of the faces' middles. ``wall``: likewise for the shape's own surface. ``inside``: points whose
         regions of gas are kept (by default every region that reaches an open side, or all if none does). ``margin``: cells of each
         size between the wall and the next larger size.
 
+        ``near(P)``: largest cell wanted where the wall passes a point; the smallest everywhere unless said. It is asked at cubes' middles, from the
+        largest down, so let it grow with the distance from what must be fine (``fine + 0.3 * distance``), not jump. Not with ``layers``.
+
+        ``sharp``: 4 or so reads the wall that finely over the faces it does not cross in a straight line, so that a sharp edge is bevelled
+        less; small cubes there (``size``) help more. Not with ``layers``.
+
         ``layers``: ``dict(y1=...)`` lays prisms on the wall, the first ``y1`` thick (a number, or a function of points), each ``grow`` (1.25)
         times the last until they are half a smallest cube, or ``n`` of them. The cubes then stop short of the wall by the layers' whole
         ``depth``, and the prisms run from there to the wall itself. A gap under twice the depth closes: ``missing`` says what share of the gas
         was lost that way or gained."""
+        got = self._cut(field, lo, hi, h, deep, sides, wall, size, inside, margin, chunk, layers, spots, near, sharp)       # its working arrays go with it
+        self._finish(**got)
+
+    def _cut(self, field, lo, hi, h, deep, sides, wall, size, inside, margin, chunk, layers, spots, near, sharp):
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         n0 = np.maximum(np.round((hi - lo) / h).astype(int), 1)
         if np.abs(n0 * h - (hi - lo)).max() > 1e-6 * h:
             raise ValueError("the box must be a whole number of h along each side")
+        if layers and near is not None:
+            raise ValueError("wall layers need one size of cube along the whole wall: give layers or near, not both")
+        if layers and sharp:
+            raise ValueError("give layers or sharp, not both")
         self.lo, self.h, self.deep, self.field = lo, h, deep, field
         fine = h / 2 ** deep
         F0 = lambda P: np.concatenate([np.asarray(field(P[i:i + chunk]), float) for i in range(0, len(P), chunk)]) if len(P) else np.zeros(0)
@@ -287,6 +305,8 @@ class Cut(Mesh):
             P = lo + (cells + 0.5) * hl
             f = F(P)
             s = np.abs(f) < (0.5 * 3 ** 0.5 + margin) * hl if lv < deep - 1 else np.abs(f) < (0.5 * 3 ** 0.5 + margin * 0.5) * hl
+            if near is not None:
+                s[s] = np.asarray(near(P[s])) < 0.99 * hl
             if size is not None:
                 s |= (f > -0.87 * hl) & (np.asarray(size(P)) < 0.99 * hl)
             if spots is not None:
@@ -304,26 +324,29 @@ class Cut(Mesh):
             s = np.isin(key(cells), split[lv]) if lv < deep else np.zeros(len(cells), bool)
             I.append(cells[~s]), L.append(np.full((~s).sum(), lv))
             cells = (2 * cells[s][:, None] + CORNER).reshape(-1, 3)
-        # what is gas: whole cubes, and at the last level the cut ones
+        # what is gas: whole cubes and the cut ones
         keep, part, self.thin, gas_ = [], [], 0, 0.0
         for lv in range(deep + 1):
             f = F(lo + (I[lv] + 0.5) * h / 2 ** lv)
             whole = f > 0
-            cut = np.abs(f) < 0.87 * fine * (1 + 1e-6) if lv == deep else np.zeros(len(f), bool)
+            cut = np.abs(f) < 0.87 * h / 2 ** lv * (1 + 1e-6) if lv == deep or near is not None else np.zeros(len(f), bool)
             keep.append(whole | cut), part.append(cut)
             gas_ += (np.clip((f + depth) * 2 ** lv / h + 0.5, 0, 1)).sum() * (h / 2 ** lv) ** 3
         I, L, part = np.concatenate([i[k] for i, k in zip(I, keep)]), np.concatenate([i[k] for i, k in zip(L, keep)]), np.concatenate([i[k] for i, k in zip(part, keep)])
         base, wide = I * 2 ** (deep - L)[:, None], 2 ** (deep - L)                   # in the smallest cube's units
         q = np.flatnonzero(part)
-        pts, inv = np.unique(key((base[q][:, None] + CORNER).reshape(-1, 3)), return_inverse=True)
-        fp = F(lo + back(pts) * fine)
-        fp = np.where(np.abs(fp) < 1e-6 * fine, 1e-6 * fine, fp)                     # a corner on the wall counts as just inside the gas
+        def corners(k):                                                              # the field at corners; one on the wall counts as just inside the gas
+            v = F(lo + back(k) * fine)
+            return np.where(np.abs(v) < 1e-6 * fine, 1e-6 * fine, v)
+        pts, inv = np.unique(key((base[q][:, None] + wide[q, None, None] * CORNER).reshape(-1, 3)), return_inverse=True)
+        fp = corners(pts)
         f8 = fp[inv.reshape(-1, 8)]
-        steep = max((np.abs(np.diff(f8.reshape(-1, 2, 2, 2), axis=i + 1)).max() for i in range(3)), default=0.0) / fine if len(q) else 0.0
+        wq = wide[q] * fine
+        steep = max((np.abs(np.diff(f8.reshape(-1, 2, 2, 2), axis=i + 1)).max((1, 2, 3)) / wq).max() for i in range(3)) if len(q) else 0.0
         if steep > 1.05:                                                             # overstated distances would let a wall slip past the test above
             raise ValueError(f"the field climbs {steep:.2f} m per metre: divide it by that, a distance must never be overstated")
-        mid_f = F(lo + (base[q] + 0.5) * fine)
-        self.thin = int(((f8 > 0).all(1) & (mid_f < -0.05 * fine)).sum() + ((f8 < 0).all(1) & (mid_f > 0.05 * fine)).sum())
+        mid_f = F(lo + base[q] * fine + 0.5 * wq[:, None])
+        self.thin = int(((f8 > 0).all(1) & (mid_f < -0.05 * wq)).sum() + ((f8 < 0).all(1) & (mid_f > 0.05 * wq)).sum())
         cutc, gone = np.zeros(len(I), bool), np.zeros(len(I), bool)
         cutc[q], gone[q] = (f8 > 0).any(1) & (f8 < 0).any(1), (f8 < 0).all(1)
         o = np.flatnonzero(~gone)
@@ -359,10 +382,15 @@ class Cut(Mesh):
         P0 = lo + Lo * fine
         area, mid = w * w, P0 + 0.5 * w[:, None] * (eu + ev)
         lookup = lambda B: fp[np.minimum(np.searchsorted(pts, key(B)), len(pts) - 1)] if len(pts) else np.ones(len(B))
-        t = np.flatnonzero((cutc[A] | (cutc[Bc] & (Bc >= 0))) & (wide[A] == 1))      # faces a wall may cross: the field at their corners settles it
-        iu, iv = eu[t].astype(np.int64), ev[t].astype(np.int64)
+        t = np.flatnonzero(cutc[A] | (cutc[Bc] & (Bc >= 0)))                         # faces a wall may cross: the field at their corners settles it
+        iu, iv, wt = eu[t].astype(np.int64) * wide[A[t]][:, None], ev[t].astype(np.int64) * wide[A[t]][:, None], w[t]
+        if near is not None and len(t):                                              # a small cube's corners on a larger cut one's side are new
+            more = np.setdiff1d(key(np.concatenate([Lo[t], Lo[t] + iu, Lo[t] + iu + iv, Lo[t] + iv])), pts)
+            o = np.argsort(np.r_[pts, more], kind="stable")
+            pts, fp = np.r_[pts, more][o], np.r_[fp, corners(more)][o]
         fq = np.stack([lookup(Lo[t]), lookup(Lo[t] + iu), lookup(Lo[t] + iu + iv), lookup(Lo[t] + iv)], 1)
-        Q = np.stack([P0[t], P0[t] + fine * eu[t], P0[t] + fine * (eu[t] + ev[t]), P0[t] + fine * ev[t]], 1)
+        du, dv = wt[:, None] * eu[t], wt[:, None] * ev[t]
+        Q = np.stack([P0[t], P0[t] + du, P0[t] + du + dv, P0[t] + dv], 1)
         fc, qc = fq.mean(1), Q.mean(1)
         sh, cen, seg = np.zeros(len(t)), np.zeros((len(t), 3)), []
         for i in range(4):
@@ -372,17 +400,41 @@ class Cut(Mesh):
                 seg.append(_edge(np.stack([Q[:, i], Q[:, j], qc], 1), np.stack([fq[:, i], fq[:, j], fc], 1), t))
             sh += 0.25 * u
             cen += 0.25 * u[:, None] * g
-        area[t], mid[t] = sh * fine * fine, np.where((sh > 0)[:, None], cen / np.maximum(sh, 1e-300)[:, None], qc)
+        if sharp and len(t):
+            z = np.flatnonzero((np.abs(fq) < 1.5 * wt[:, None]).any(1))
+            z = z[np.abs(F(qc[z]) - fc[z]) > 0.02 * wt[z]]                           # where the wall bends within the face
+            for i in range(0, len(z), 100_000):
+                c, g = z[i:i + 100_000], np.arange(sharp + 1) / sharp
+                X = P0[t[c], None, None] + g[:, None, None] * du[c, None, None] + g[:, None] * dv[c, None, None]
+                f = F(X.reshape(-1, 3)).reshape(X.shape[:3])
+                f = np.where(np.abs(f) < 1e-6 * fine, 1e-6 * fine, f)
+                s_, c_ = np.zeros(len(c)), np.zeros((len(c), 3))
+                for j in range(sharp):
+                    for k in range(sharp):
+                        q = [(j, k), (j + 1, k), (j + 1, k + 1), (j, k + 1)]
+                        xc, fm = sum(X[:, a, b] for a, b in q) / 4, sum(f[:, a, b] for a, b in q) / 4
+                        for a, b in zip(q, q[1:] + q[:1]):
+                            u, v = _clip(np.stack([X[(slice(None), *a)], X[(slice(None), *b)], xc], 1), np.stack([f[(slice(None), *a)], f[(slice(None), *b)], fm], 1))
+                            s_ += u / (4 * sharp ** 2)
+                            c_ += u[:, None] * v / (4 * sharp ** 2)
+                sh[c], cen[c] = s_, c_
+        area[t], mid[t] = sh * wt * wt, np.where((sh > 0)[:, None], cen / np.maximum(sh, 1e-300)[:, None], qc)
         S = np.eye(3)[Ax] * (Sg * area)[:, None]
+        nick = np.zeros(n, bool)
+        if near is not None or sharp:                                                # a wall that small cubes see and the large one beside them does not
+            q = t[(sh < 1 - 1e-9) & (Bc[t] >= 0)]
+            nick[A[q]], nick[Bc[q]] = True, True
+            nick &= ~cutc
         ok = area > 1e-10 * fine * fine
         if layers:
             f_, p_, q_ = (np.concatenate(z) for z in zip(*seg))
             seg = A[f_], Bc[f_], Ax[f_], Sg[f_], p_, q_
         A, Bc, S, mid, Ax, Sg = A[ok], Bc[ok], S[ok], mid[ok], Ax[ok], Sg[ok]
+        del area, w, eu, ev, P0, Lo, iu, iv, Q, fq, fc, qc, du, dv, cen, ok, nb, corner, kb, ob, inv        # some GB on a large mesh
         # cells: whole cubes, or for a cut one pyramids from a point on its wall to its other faces
         V, at = (wide * fine) ** 3, lo + (base + 0.5 * wide[:, None]) * fine
         z = np.flatnonzero(cutc)
-        f8 = lookup((base[z][:, None] + CORNER).reshape(-1, 3)).reshape(-1, 8)
+        f8 = lookup((base[z][:, None] + wide[z, None, None] * CORNER).reshape(-1, 3)).reshape(-1, 8)
         hit, cnt = np.zeros((len(z), 3)), np.zeros(len(z))
         for i in range(8):
             for j in range(i + 1, 8):
@@ -392,7 +444,12 @@ class Cut(Mesh):
                     hit += x[:, None] * (CORNER[i] + u * (CORNER[j] - CORNER[i]))
                     cnt += x
         xw = np.full((n, 3), np.nan)
-        xw[z] = lo + (base[z] + hit / cnt[:, None]) * fine
+        xw[z] = lo + (base[z] + wide[z, None] * hit / cnt[:, None]) * fine
+        if nick.any():                                          # its place on the wall: the cube's nearest point to it
+            z, e = np.flatnonzero(nick), 1e-3 * fine
+            g = np.stack([F(at[z] + e * np.eye(3)[i]) - F(at[z] - e * np.eye(3)[i]) for i in range(3)], 1) / (2 * e)
+            xw[z] = np.clip(at[z] - F(at[z])[:, None] * g, lo + base[z] * fine, lo + (base[z] + wide[z, None]) * fine)
+            cutc = cutc | nick
         Vc, Mc, Sc = np.zeros(n), np.zeros((n, 3)), np.zeros((n, 3))
         for cell, sign in ((A, 1.0), (np.where(Bc >= 0, Bc, 0), -1.0)):
             u = cutc[cell] & ((Bc >= 0) | (sign > 0))
@@ -402,14 +459,14 @@ class Cut(Mesh):
         V, wv = np.where(cutc, Vc, V), -Sc
         rise = np.full(len(A), np.nan)
         good = cutc & (Vc > 1e-9 * fine ** 3)
-        at[good] = np.clip(Mc[good] / Vc[good, None], lo + base[good] * fine, lo + (base[good] + 1) * fine)
+        at[good] = np.clip(Mc[good] / Vc[good, None], lo + base[good] * fine, lo + (base[good] + wide[good, None]) * fine)
         ww = np.flatnonzero(cutc & (np.linalg.norm(wv, axis=1) > 1e-10 * fine * fine))
         # small cells join the neighbour they share most face with, of those larger than themselves
         V = np.maximum(V, 0)
         inn = np.flatnonzero(Bc >= 0)
         best, to = np.zeros(n), np.arange(n)
         for x, y in ((A[inn], Bc[inn]), (Bc[inn], A[inn])):
-            m = (V[x] < SMALL * fine ** 3) & cutc[x] & (V[y] > V[x])
+            m = (V[x] < SMALL * (wide[x] * fine) ** 3) & cutc[x] & (V[y] > V[x])
             i = np.argsort(np.linalg.norm(S[inn][m], axis=1), kind="stable")
             x, y, s = x[m][i], y[m][i], np.linalg.norm(S[inn][m], axis=1)[i]
             last = np.zeros(n)
@@ -420,7 +477,7 @@ class Cut(Mesh):
             best, to = np.where(new, last, best), np.where(new, tt, to)
         while (to[to] != to).any():
             to = to[to]
-        lone = (to == np.arange(n)) & (V < 1e-3 * fine ** 3) & cutc                  # specks with nothing larger to join: dropped, their openings walled
+        lone = (to == np.arange(n)) & (V < 1e-3 * (wide * fine) ** 3) & cutc                  # specks with nothing larger to join: dropped, their openings walled
         self.joined, self.specks = int((to != np.arange(n)).sum()), int(lone.sum())
         lone = lone[to]
         wS, wm, layer, off, up = wv[ww], xw[ww], np.full(n, -1), np.zeros(n), np.zeros((n, 3))
@@ -433,6 +490,7 @@ class Cut(Mesh):
             layer, off, up = np.r_[layer, c["layer"]], np.r_[off, c["off"]], np.r_[up, c["up"]]
             L, base, wide = np.r_[L, np.full(len(c["V"]), -1)], np.r_[base, base[c["core"]]], np.r_[wide, np.zeros(len(c["V"]), wide.dtype)]
             n = len(V)
+        del Vc, Mc, Sc, xw, wv, f8, hit, cell, u, v, r, x, y
         A2, B2 = to[A], np.where(Bc >= 0, to[Bc], -1)
         gone_b = (B2 >= 0) & lone[B2]
         stay = (A2 != B2) & ~lone[A2] & ~gone_b
@@ -452,6 +510,7 @@ class Cut(Mesh):
         rise = np.r_[rise[stay], np.full(len(a) - stay.sum(), np.nan)]
         shut = np.zeros(len(a), bool)
         shut[stay.sum():stay.sum() + ow.sum()] = True
+        del A, Bc, Ax, Sg, A2, B2, stay, flip, turn, gone_b, wS, wm
         big = np.linalg.norm(S, axis=1) > 1e-12 * fine * min(fine, thin if layers else fine)
         a, b, S, mid, kind, shut = a[big], b[big], S[big], mid[big], kind[big], shut[big]
         rise = rise[big]
@@ -491,8 +550,8 @@ class Cut(Mesh):
         q = live[a]
         self.level, self.base, self.wide = L[live], base[live], wide[live]
         self.layer, self.off = layer[live], off[live]
-        self._finish(new[a[q]], np.where(b[q] >= 0, new[b[q]], -1), kind[q], S[q], mid[q], Vt[live], at[live],
-                     **(dict(layer=self.layer, off=self.off, up=up[live], shut=shut[q], rise=rise[q]) if layers else {}))
+        more = dict(layer=self.layer, off=self.off, up=up[live], shut=shut[q], rise=rise[q]) if layers else {}
+        return dict(a=new[a[q]], b=np.where(b[q] >= 0, new[b[q]], -1), kind=kind[q], S=S[q], mid=mid[q], V=Vt[live], at=at[live], **more)
 
     def _prisms(self, F, seg, n, nl, y1, core_to, core_lone, fine, lo, hi, depth):
         """The wall layers: every opening the cubes leave, carried to the wall. ``seg``: the openings' outline as pieces p to q on the cubes'
@@ -615,7 +674,7 @@ class Cut(Mesh):
     def distance(self, most=1e3):
         if not np.isin(self.kind, (WALL, HEATED)).any():
             return np.full(self.n, most)
-        y = np.maximum(np.asarray(self.field(self.at), float), 0.05 * self.h / 2 ** self.deep)
+        y = np.maximum(np.asarray(self.field(self.at), float), 0.05 * np.maximum(self.wide, 1) * self.h / 2 ** self.deep)
         return np.where(self.layer >= 0, self.off, y)
 
     def draw(self, ax, side="down", scale=1e3, order=(0, 1), metal="0.55", cube="#dfe9f5", layer="#ffd9a8", line=0.25):

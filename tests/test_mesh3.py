@@ -35,6 +35,25 @@ def test_cut_shape():
     assert (err[1] < 0.3 * err[0]).all() and err[1, 0] < 1e-4
 
 
+def test_near():
+    """Wall cells of four sizes on one shape: all closed, straight-line fields exact, a flat wall exact, and a ball's volume between those of its sizes."""
+    tilt = np.array([0.3, 0.8, 0.52]) / np.linalg.norm([0.3, 0.8, 0.52])
+    flat, grow = lambda P: (P - 0.013) @ tilt, lambda P: 0.03 + 0.4 * np.abs(P[:, 0])
+    whole, m = (G.Cut(flat, [-1] * 3, [1] * 3, 0.25, 3, near=q) for q in (None, grow))
+    on = m.kind[:m.edges] == G.WALL
+    assert m.n < 0.6 * whole.n and len(np.unique(m.level[m.a[:m.edges][on]])) == 4
+    assert m.gap().max() < 1e-12 and np.abs(m.slope(m.at @ [3.0, -2, 5]) - [3, -2, 5]).max() < 1e-9
+    assert m.V.sum() == pytest.approx(whole.V.sum(), rel=1e-12) and np.abs(m.normal[:m.edges][on] + tilt).max() < 1e-9
+    ball, V = lambda P: 1 - np.linalg.norm(P, axis=1), []
+    for q in (lambda P: np.full(len(P), 9.0), lambda P: np.where(P[:, 0] > 0.1, 0.03, 9.0), lambda P: 0.03 + 0.3 * np.maximum(-P[:, 0], 0), None):
+        m = G.Cut(ball, [-1.25] * 3, [1.25] * 3, 0.25, 3, near=q)                      # the second jumps from the largest to the smallest
+        assert m.gap().max() < 1e-12 and m.V.min() > 0
+        V.append(m.V.sum() / (4 * np.pi / 3))
+    assert V[0] < V[1] < V[2] < V[3] < 1 and V[3] > 0.999
+    with pytest.raises(ValueError, match="layers or near"):
+        G.Cut(ball, [-1.25] * 3, [1.25] * 3, 0.25, 2, near=grow, layers=dict(y1=1e-3))
+
+
 def test_cut_guards():
     """An overstated distance is refused; a plate thinner than the cubes is counted; a sealed pocket of gas is left out."""
     with pytest.raises(ValueError, match="overstated"):
@@ -263,3 +282,19 @@ def test_smooth_start():
     q = np.abs(x) > 0.02
     print("smooth start: typical pressure error", np.median(np.abs(W[q, 4] / exact[q] - 1)), "sonic at", np.average(x[np.abs(M - 1) < 0.08]))
     assert np.median(np.abs(W[q, 4] / exact[q] - 1)) < 0.01 and abs(np.average(x[np.abs(M - 1) < 0.08])) < 0.004 and (W[x > 0.02, 1] > 0).all()
+
+
+def test_sharp():
+    """A square bar standing askew in the cubes: ``sharp`` wins back a third of what bevelled edges lose, and the cells still close."""
+    a, b = np.radians(29), np.radians(17)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]) @ np.array([[1, 0, 0], [0, np.cos(b), -np.sin(b)], [0, np.sin(b), np.cos(b)]])
+    half = np.array([0.31, 0.23, 0.27])
+    bar = lambda P: (half - np.abs(P @ R)).min(1)
+    err = []
+    for sharp in (0, 4):
+        m = G.Cut(bar, [-0.6] * 3, [0.6] * 3, 0.1, deep=0, inside=[0, 0, 0], sharp=sharp)
+        assert m.gap().max() < 1e-9
+        err.append(abs(m.V.sum() / (8 * half.prod()) - 1))
+    assert err[1] < 0.7 * err[0]
+    with pytest.raises(ValueError):
+        G.Cut(bar, [-0.6] * 3, [0.6] * 3, 0.1, deep=0, inside=[0, 0, 0], sharp=4, layers=dict(y1=1e-3))

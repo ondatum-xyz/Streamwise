@@ -229,6 +229,18 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64, ea
     let heavy = 0.5 * floats(raw("fluid.bin", (g("last") as usize + 1) * 32)?)[1] as f64;                // half a density
     let (mut done, mut quiet, mut note) = (0usize, 0, String::new());
     let mut log = String::new();
+    // a flow that never settles is averaged over saves: one every `snap` rounds once `snap_from` are done
+    let (snap, snap_from) = (*p.get("snap").unwrap_or(&0.0) as usize, *p.get("snap_from").unwrap_or(&0.0) as usize);
+    let keep = |done: usize| -> Result<(), String> {
+        let mut e = dev.create_command_encoder(&Default::default());
+        { let mut ps = e.begin_compute_pass(&Default::default()); ps.set_bind_group(0, &flow, &[]); look(&mut ps); go(&mut ps, &faces, fg); }
+        queue.submit([e.finish()]);
+        let state = fetch(&w, nc * 32);
+        let mut out = state.clone();
+        out.extend(state);
+        out.extend(fetch(&fo, ne * 32));
+        fs::write(dir.join(format!("out_{done:012}.bin")), out).map_err(|e| e.to_string())
+    };
     while done < most {
         let rebuild = matches!(done, 0 | 5 | 20 | 60) || done % 200 == 0;
         let batch = if done < 5 { 5 } else if done < 20 { 15 } else { (every - done % every).min(4_000_000 / nc.max(1) + 1) }.min(most - done);
@@ -290,17 +302,11 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64, ea
             if talk { eprintln!("  {done}: {note}, {:.1} s", clock.elapsed().as_secs_f64()); }
             quiet = if r.iter().all(|v| *v < tol) { quiet + 1 } else { 0 };
             was = now;
+            if snap > 0 && done >= snap_from && done % snap == 0 && done < most && quiet < 2 { keep(done)?; }
             if quiet >= 2 { break; }
         }
     }
-    let mut e = dev.create_command_encoder(&Default::default());
-    { let mut ps = e.begin_compute_pass(&Default::default()); ps.set_bind_group(0, &flow, &[]); look(&mut ps); go(&mut ps, &faces, fg); }
-    queue.submit([e.finish()]);
-    let state = fetch(&w, nc * 32);
-    let mut out = state.clone();
-    out.extend(state);
-    out.extend(fetch(&fo, ne * 32));
-    fs::write(dir.join(format!("out_{done:012}.bin")), out).map_err(|e| e.to_string())?;
+    keep(done)?;
     fs::write(dir.join("rounds.txt"), log).map_err(|e| e.to_string())?;
     println!("{} after {done} rounds, {:.1} s: {note}", if quiet >= 2 { "settled" } else { "stopped" }, clock.elapsed().as_secs_f64());
     Ok(())

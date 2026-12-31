@@ -39,6 +39,22 @@ def test_laminar(tmp_path):
     assert f * 200 == pytest.approx(64, rel=0.02) and 3.66 < Nu < 4.4 and abs(lost) < 2e-3
 
 
+def test_snap(tmp_path):
+    """Saves on the way, for averages, change nothing in the answer."""
+    m = G.Bricks(20, 6, 6, lambda i, j, k: (i * 1e-4, j * 1e-4, k * 1e-4), dict(west=G.STREAM, east=G.OPEN, south=G.WALL, north=G.WALL, down=G.WALL, up=G.WALL))
+    w, own = L.Fluid.constant(RHO, MU, 0.6, CP), np.where(m.kind[:m.edges] == G.STREAM, 0.1, 0)
+    ends = []
+    for more in ({}, dict(snap=40, snap_from=60)):
+        L.write(tmp_path, m, w, T_in=300, own=own, U=0.1, turb=False)
+        L.run(tmp_path, 200, 1e-12, inner=8, **more)
+        names = sorted(int(f.stem[4:]) for f in tmp_path.glob("out_*.bin"))
+        assert names == ([80, 120, 160, 200] if more else [200])
+        ends.append(L.Saved(tmp_path, m, w).v)
+    assert np.abs(ends[0] - ends[1]).max() < 1e-6 * np.abs(ends[0]).max()
+    with pytest.raises(ValueError):
+        L.run(tmp_path, 200, snap=50)
+
+
 @pytest.mark.parametrize("Pr,ks,north", [(7.0, 0.0, G.WALL), (1.0, 0.0, L.HEATED), (7.0, 2e-5, G.WALL)])
 def test_turbulent(tmp_path, Pr, ks, north):
     """Smooth pipes against Petukhov and Gnielinski, a rough one against Colebrook and Dipprey-Sabersky, on wall laws."""

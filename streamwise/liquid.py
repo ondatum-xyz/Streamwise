@@ -171,7 +171,10 @@ def write(out, m, fluid, *, T_in, own=None, U=0.01, W=None, K=None, turb=True, p
 def run(out, rounds=1000, tol=1e-4, ease=0.8, **more):
     """Solve until neither speeds, pressures nor heat move by more than ``tol`` of their spread in 20 rounds, or for ``rounds``. ``ease``: how far each round goes;
     a run that breaks down starts again with less. ``more``:
-    ``sweeps`` (pairs, for speeds, heat and turbulence) and ``inner`` (steps of the pressure's solve) in every round."""
+    ``sweeps`` (pairs, for speeds, heat and turbulence) and ``inner`` (steps of the pressure's solve) in every round;
+    ``snap`` (a multiple of 20) saves every so many rounds from ``snap_from`` on, to average a flow that never settles: ``Saved(..., which=i)`` reads each."""
+    if more.get("snap", 0) % 20:
+        raise ValueError("snap goes in twenties: 20, 40, 60 ... rounds")
     f = Path(out) / "case.txt"
     f.write_text("".join(ln + "\n" for ln in f.read_text().splitlines() if ln.split()[0] not in more) + "".join(f"{k} {float(v)}\n" for k, v in more.items()))
     while True:
@@ -181,6 +184,8 @@ def run(out, rounds=1000, tol=1e-4, ease=0.8, **more):
             if "broke down" not in str(e) or ease < 0.45:
                 raise
             ease = round(ease - 0.2, 2)
+            for old in Path(out).glob("out_*.bin"):
+                old.unlink()
             print(f"{e}; again from the start, at ease {ease}")
 
 
