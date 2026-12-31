@@ -108,6 +108,8 @@ Small laminar nozzles (throat Reynolds number 60,000) settle slowly: 120,000 ste
 
 - **`Cut`**: cubes, halved toward the wall and where `size` asks, cut by a FluidForm model's own distance field. No export, no meshing by
   hand. For pressure, thrust, mass flow and shocks. `thin` counts walls or gaps thinner than the smallest cube, which it cannot see.
+  `near` lets walls away from what matters keep larger cubes: a sharp-edged hole gave the same flow to 0.1 % on a third of the cells. Where a
+  bore's cubes change size its cut area changes a little and the pressure with it (0.07 dynamic heads from 8 to 16 cubes across), not a loss.
 - **`Bricks`**: a mapped lattice that can carry thin wall layers. For friction and heat, on shapes a lattice can follow.
 
 | Check | Here | Exact |
