@@ -107,3 +107,43 @@ def test_stress_part():
     print(a), print(b)
     assert a.unsupported == b.unsupported > 0 and b.max_displacement == pytest.approx(a.max_displacement, rel=0.03)
     assert b.percentile_von_mises() == pytest.approx(a.percentile_von_mises(), rel=0.05) and (b.owner == a.owner).all()
+
+
+def test_stress_warm_start():
+    """A start from the answer to a problem a little different stops at the same place sooner; from the answer itself, at once."""
+    P = pytest.importorskip("fluidform.physics")
+    grid, loads = bar(P, 2, (0, -20.0, 0))
+    softer = np.ones(grid.shape)
+    softer[20:40, :, 8:] = 0.98
+    first = E.stress_grid(grid, loads, P.PLA)
+    cold, warm = E.stress_grid(grid, loads, P.PLA, softer), E.stress_grid(grid, loads, P.PLA, softer, x0=first.displacement)
+    again = E.stress_grid(grid, loads, P.PLA, softer, x0=cold.displacement)
+    print(cold), print(warm), print(again)
+    assert warm.converged and warm.iterations < cold.iterations and again.iterations == 0
+    assert warm.compliance == pytest.approx(cold.compliance, rel=1e-5) and np.abs(warm.displacement - cold.displacement).max() < 1e-5 * cold.max_displacement
+
+
+def test_stress_partial():
+    """A round bar, bent: cubes that carry their share of metal are nearer beam theory than a staircase, here and in FluidForm's solver alike."""
+    P, ff = pytest.importorskip("fluidform.physics"), pytest.importorskip("fluidform")
+    R, H, mat = 2.0, 20.0, pytest.importorskip("fluidform.physics").PLA
+    case = P.LoadCase().add(P.FixedSupport(lambda Q: Q[:, 1] + H / 2 - 0.01), P.Force(lambda Q: H / 2 - 0.01 - Q[:, 1], (0, 0, -5.0)))
+    exact = 5 * H ** 3 / (3 * mat.youngs_modulus * np.pi * R ** 4 / 4) + 5 * H / (0.9 * mat.youngs_modulus / (2 * (1 + mat.poisson_ratio)) * np.pi * R * R)
+    off = {}
+    for partial in (False, True):
+        r = streamwise.stress(ff.Cylinder(R, H), case, mat, cell=0.5, partial=partial)
+        off[partial] = -r.displacement[:, -1, :, 2][r.grid.solid[:, -1, :].nonzero()].mean() / exact - 1
+        assert r.energy.sum() == pytest.approx(r.compliance / 2, rel=1e-3)
+    print(f"end moves {off[True]:+.1%} off with shares, {off[False]:+.1%} as a staircase")
+    assert abs(off[True]) < 0.07 and abs(off[True]) < 0.7 * abs(off[False])
+
+
+def test_topology():
+    """FluidForm's topology optimisation with this solver in place of its own: the same design, about as stiff."""
+    P, ff = pytest.importorskip("fluidform.physics"), pytest.importorskip("fluidform")
+    space = ff.Box(center=(0, 0, 0), bounds=(12.0, 4.0, 2.0))
+    case = P.LoadCase().add(P.FixedSupport(lambda Q: Q[:, 0] + 11.9), P.Force(lambda Q: np.abs(Q[:, 0] - 12) - 0.1, (0, -50, 0)))
+    a, b = (P.optimise_topology(space, case, P.PLA, volume_fraction=0.4, resolution=32, iterations=20, solver=s) for s in ("cpu", "streamwise"))
+    differ = ((a.density > 0.5) != (b.density > 0.5)).mean()
+    print(a), print(b), print(f"{differ:.2%} of the voxels differ")
+    assert b.compliance == pytest.approx(a.compliance, rel=0.05) and differ < 0.03

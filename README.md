@@ -207,6 +207,11 @@ Conduction and linear stress on equal cubes that the part's surface may cut anyw
 pressure -0.1 to +0.5 %, beams within 0.1 %, thermal stress within 2 %. Peak stress in thin cooled walls took
 20 to 40 cubes a mm to settle, or an average over a window: the cubes a wall cuts are noisy. Hold planes of symmetry, not single points, where the part has them.
 
+`streamwise.stress(part, case, material, partial=True)` has FluidForm measure each cube's share of metal; `easy.stress_grid(grid, loads,
+material, stiffness, tol, x0=)` takes a FluidForm voxel grid and its loads directly, with a stiffness for every cube and displacements to
+start from, which is how `fluidform.physics.optimise_topology(..., solver="streamwise")` runs each iteration from the last
+(a quarter fewer iterations; the design within 1 % of the voxels of FluidForm's own solver's, in a quarter of the time at 12 000 cubes).
+
 ## Settings worth knowing
 
 - `hush` [ms]: the outer edges let sound out instead of throwing it back (4 % returned instead of 90 %). 0 holds them at ambient.

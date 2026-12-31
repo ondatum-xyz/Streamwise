@@ -140,7 +140,9 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, most: usize, tol: f64) ->
     let size = |r: &[f64]| (0..n).map(|c| (0..3).map(|d| r[3 * c + d].powi(2) * vm[4 * c + d] as f64).sum::<f64>()).sum::<f64>().sqrt();
     let given = |x: &[f64]| (0..n).any(|c| (0..3).any(|d| x[3 * c + d] != 0.0));
     let mut r = left(&x);
-    let start = size(&if given(&x) { r.clone() } else { f.clone() }).max(1e-300);
+    // a start that is given is where the residual is measured from, unless the case says the load is (`by_load`): a warm start of the
+    // same problem, a little changed, should stop where a cold one would, not be driven as far again
+    let start = size(&if given(&x) && !p.contains_key("by_load") { r.clone() } else { f.clone() }).max(1e-300);
     let (clock, mut done, mut rel, mut round) = (Instant::now(), 0usize, size(&r) / start, 0);
     while rel > tol && done < most {
         let big = r.iter().fold(0f64, |m, v| m.max(v.abs()));
