@@ -9,7 +9,7 @@ struct P {
   h_in: f32, h_far: f32, Tw: f32, p0: f32,
   k_in: f32, w_in: f32, k_far: f32, w_far: f32,
   force: vec3<f32>, ks: f32,                              // a push on every m3 [MPa/m]; the walls' sand roughness [m]
-  ease: f32, alike: f32, press: f32, spare: f32,          // how much of each round's change is taken: of speeds; how alike neighbours' speeds answer; of pressure
+  ease: f32, alike: f32, press: f32, keen: f32,          // how much of each round's change is taken: of speeds; how alike neighbours' speeds answer; of pressure; 1: speeds are carried by a third-order line (lim)
   turn: vec4<f32>,                                        // as in mesh3.wgsl
   spin: vec4<f32>,                                        // how fast the mesh itself turns about an axis through the origin [1/ms]
   time: vec4<f32>,                                        // a solve in time: rate of change = x (now - last step) + y (last step - the one before) [1/ms]; 0 when steady
@@ -112,6 +112,10 @@ fn turb(@builtin(global_invocation_id) h: vec3<u32>) {
 
 fn lim(D: vec4<f32>, H: vec4<f32>, T: vec4<f32>, s: f32) -> vec4<f32> {
   let b = 2.0 * H - D;
+  if (q.keen > 0.0) {                                       // (heat, speeds): two parts of the step ahead to one of the step behind; heat never past its neighbours (Koren 1993)
+    let m = (2.0 * D + b) / 3.0; let x = select(0.0, sign(D.x) * min(abs(m.x), 2.0 * min(abs(D.x), abs(b.x))), D.x * b.x > 0.0);
+    return s * vec4(x, m.yzw) + vec4(min(abs(x) / (abs(D.x) + 1e-20), 1.0), vec3(1.0)) * T;
+  }
   let m = select(vec4(0.0), D * b * (D + b) / (D * D + b * b + 1e-30), D * b > vec4(0.0));
   return s * m + min(abs(m) / (abs(D) + 1e-20), vec4(1.0)) * T;
 }

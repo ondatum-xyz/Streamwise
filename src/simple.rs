@@ -81,7 +81,7 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, end: f64, tol: f64, ease:
     for v in [nc as u32, nf as u32, ne as u32, g("turb") as u32] { uni.extend(v.to_le_bytes()); }
     for k in ["h0", "per_h", "last", "pa", "h_in", "h_far", "Tw", "fix_p", "k_in", "w_in", "k_far", "w_far", "force_x", "force_y", "force_z", "ks"] { uni.extend((g(k) as f32).to_le_bytes()); }
     let ease_at = uni.len() as u64;
-    for v in [ease as f32, o("alike", 1.0), o("press", 0.7), 0.0] { uni.extend(v.to_le_bytes()); }
+    for v in [ease as f32, o("alike", 1.0), o("press", 0.7), o("keen", 0.0)] { uni.extend(v.to_le_bytes()); }
     for k in ["turn_x", "turn_y", "turn_z", "turn_a", "spin_x", "spin_y", "spin_z", "spin_w"] { uni.extend(o(k, 0.0).to_le_bytes()); }
     let time_at = uni.len() as u64;
     uni.extend([0u8; 16]);
