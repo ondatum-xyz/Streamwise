@@ -1,4 +1,4 @@
-// Steady liquid (or slow gas) with k-omega SST on the meshes of mesh3.wgsl: what its solver (simple.wgsl) shares, the fluid, slopes,
+// Liquid (or slow gas), steady or in time, with k-omega SST on the meshes of mesh3.wgsl: what its solver (simple.wgsl) shares, the fluid, slopes,
 // turbulence and wall laws. The fluid sits near one pressure, so everything it is follows from its enthalpy: temperature, density,
 // viscosity, conductivity and heat capacity come from a table (streamwise/liquid.py). Units: m, km/s, kg/m3, MPa, ms, 1000 K, so enthalpy in
 // MJ/kg and heat in GW/m2. State: (density, velocity) and (pressure, k, omega, enthalpy); what is solved for: (pressure, velocity) and
@@ -12,6 +12,7 @@ struct P {
   ease: f32, alike: f32, press: f32, spare: f32,          // how much of each round's change is taken: of speeds; how alike neighbours' speeds answer; of pressure
   turn: vec4<f32>,                                        // as in mesh3.wgsl
   spin: vec4<f32>,                                        // how fast the mesh itself turns about an axis through the origin [1/ms]
+  time: vec4<f32>,                                        // a solve in time: rate of change = x (now - last step) + y (last step - the one before) [1/ms]; 0 when steady
 };
 const INNER = 0u; const CHAMBER = 1u; const OPEN = 2u; const WALL = 3u; const SLIP = 4u; const STREAM = 5u; const HEATED = 6u;
 const NONE = 0xffffffffu; const TURN = 0x80000000u; const BACK = 0x40000000u;

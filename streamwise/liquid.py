@@ -1,4 +1,4 @@
-"""Steady liquid flow and heat on the meshes of ``streamwise.mesh3``: coolant channels, manifolds, feeds.
+"""Liquid flow and heat, steady (``run``) or in time (``march``), on the meshes of ``streamwise.mesh3``: coolant channels, manifolds, feeds.
 
 The fluid is a table over enthalpy at one pressure (``Fluid``), so density, viscosity, conductivity and heat capacity all follow the
 temperature, through a boiling plateau too if the two phases move together (no slip, no nucleate boiling, no dry-out). Pressures are gauge,
@@ -127,6 +127,7 @@ def write(out, m, fluid, *, T_in, own=None, U=0.01, W=None, K=None, turb=True, p
     out.mkdir(parents=True, exist_ok=True)
     if W is None:                                                                      # a new solve, not one carried on: its history starts here
         (out / "rounds.txt").unlink(missing_ok=True)
+    (out / "carry.bin").unlink(missing_ok=True)
     for f in out.glob("out_*.bin"):
         f.unlink()
     own = np.zeros(E) if own is None else np.asarray(own, float) * np.ones(E)
@@ -177,8 +178,7 @@ def run(out, rounds=1000, tol=1e-4, ease=0.8, **more):
     ``snap`` (a multiple of 20) saves every so many rounds from ``snap_from`` on, to average a flow that never settles: ``Saved(..., which=i)`` reads each."""
     if more.get("snap", 0) % 20:
         raise ValueError("snap goes in twenties: 20, 40, 60 ... rounds")
-    f = Path(out) / "case.txt"
-    f.write_text("".join(ln + "\n" for ln in f.read_text().splitlines() if ln.split()[0] not in more) + "".join(f"{k} {float(v)}\n" for k, v in more.items()))
+    _set(out, dict(timed=0) | more)
     while True:
         try:
             return G.run(out, rounds, tol, ease)
@@ -191,17 +191,46 @@ def run(out, rounds=1000, tol=1e-4, ease=0.8, **more):
             print(f"{e}; again from the start, at ease {ease}")
 
 
+def _set(out, more):
+    f = Path(out) / "case.txt"
+    f.write_text("".join(ln + "\n" for ln in f.read_text().splitlines() if ln.split()[0] not in more) + "".join(f"{k} {float(v)!r}\n" for k, v in more.items()))
+
+
+def march(out, end, save, cfl=1.0, *, dt=None, rounds=4, carry=False, **more):
+    """Follow the flow in time to ``end``, saving every ``save``, both ms: the state then, and its mean since the last save (``Saved(..., mean=True)``).
+
+    Every cell takes the same step, second order in time: ``dt`` [ms], or what lets the flow cross ``cfl`` of a cell, but for the hundredth of the volume it crosses
+    soonest; cut a little so that a whole number of steps makes a save. The step is implicit, so a long one blurs what it steps over but does not blow up. ``rounds`` of
+    the steady solver's work go into each step, each with its own pressure solve. ``carry``: go on, to the bit, from where the last ``march`` in this folder stopped,
+    with its step; ``end`` counts from the very start. ``more``: ``sweeps`` and ``inner`` as in ``run``. Says what share of the mass crossing the cells was astray."""
+    _set(out, dict(timed=1, carry=int(carry), rounds=rounds) | ({} if dt is None else dict(dt=dt)) | more)
+    return G.run(out, end, save, cfl)
+
+
 class Saved:
     """A save in plain units: ``v`` [m/s], ``p`` [Pa], ``T`` [K], ``rho``, ``h`` [J/kg], ``K`` (k [m2/s2], omega [1/s]); at the edges ``mass`` [kg/s] and ``heat`` [W] out
-    of the fluid with the flow, and ``push`` the pressure [Pa]."""
+    of the fluid with the flow, and ``push`` the pressure [Pa]. After ``march``: ``t`` [ms]; ``mean`` gives the mean since the save before instead, of all the saves in ``which`` if
+    that is a slice; ``carried`` is then the mean of enthalpy times velocity [W/m2 over density], and ``v2`` that of speed squared, which hold what comes and goes too."""
 
-    def __init__(self, out, m, fluid, which=-1):
+    def __init__(self, out, m, fluid, which=-1, mean=False):
         out = Path(out)
         self.m, self.fluid = m, fluid
         self.par = {k: float(v) for k, v in (ln.split() for ln in (out / "case.txt").read_text().splitlines())}
         self.own = np.fromfile(out / "pair.bin", "<u4").reshape(-1, 4)[:m.edges, 3].copy().view("<f4").astype(float)
-        a = np.fromfile(sorted(out.glob("out_*.bin"))[which], "<f4").astype(float)
-        c, e = a[:8 * m.n].reshape(-1, 8), a[16 * m.n:].reshape(-1, 8)
+        files, E = sorted(out.glob("out_*.bin"))[which], 8 * m.edges
+        files = files if isinstance(which, slice) else [files]
+        if not mean and len(files) != 1 or not files:
+            raise ValueError("one save, or the mean of several")
+        self.t, a = int(files[-1].stem[4:]) * 1e-6, sum(np.fromfile(f, "<f4").astype(float) for f in files) / len(files)
+        timed = len(a) > 16 * m.n + E
+        if mean and not timed:
+            raise ValueError("no means here: this case was not solved in time")
+        c, e = (a[8 * m.n:16 * m.n], a[16 * m.n + E:16 * m.n + 2 * E]) if mean else (a[:8 * m.n], a[16 * m.n:16 * m.n + E])
+        c, e = c.reshape(-1, 8), e.reshape(-1, 8)
+        self.carried = self.v2 = None
+        if mean:
+            x = a[16 * m.n + 2 * E:].reshape(-1, 4)
+            self.carried, self.v2 = 1e9 * x[:, :3], 1e6 * x[:, 3]
         self.rho, self.v, self.p, self.K, self.h = c[:, 0], 1e3 * c[:, 1:4], 1e6 * c[:, 4], c[:, 5:7] * [1e6, 1e3], 1e6 * c[:, 7]
         self.T, A = fluid.at(self.h)[0], m.area[:m.edges]
         self.drift = 1e3 * np.fromfile(out / "side.bin", "<f4").reshape(-1, 4)[:m.edges, :3].astype(float)

@@ -16,7 +16,7 @@ struct S { n: u32, g1: u32, g2: u32, coarse: u32 };
 @group(0) @binding(11) var<storage, read_write> Q: array<f32>;         // the solver's direction, and it times the matrix
 @group(0) @binding(12) var<storage, read_write> Z: array<f32>;         // the answer
 @group(0) @binding(13) var<storage, read_write> sums: array<f32>;
-@group(0) @binding(14) var<storage, read_write> num: array<f32>;       // r.z, step, turn, |r| at first and now
+@group(0) @binding(14) var<storage, read_write> num: array<f32>;       // r.z, step, turn, |r| at first and now, the least r.z so far (below 0: stopped)
 const ROW = 4194240u; const NONE = 0xffffffffu;
 override W: f32 = 1.0;
 override WHAT: u32 = 0u;
@@ -63,8 +63,9 @@ fn term(c: u32) -> f32 {
 }
 @compute @workgroup_size(1) fn number() {
   var s = 0.0; for (var c = 0u; c < P.g2; c++) { s += sums[P.g1 + c]; }
-  if (WHAT == 0u) { num[1] = select(0.0, num[0] / s, s > 0.0); }
-  if (WHAT == 1u) { num[2] = select(0.0, s / num[0], num[0] > 0.0); num[0] = s; }
-  if (WHAT == 2u) { num[3] = s; }
+  if (WHAT == 0u) { num[1] = select(0.0, num[0] / s, s > 0.0 && num[5] >= 0.0); }
+  if (WHAT == 1u) { num[2] = select(0.0, s / num[0], num[0] > 0.0); num[0] = s; 
+    if (s > 100.0 * num[5]) { num[5] = -1.0; } num[5] = min(num[5], s); }                     // past round-off it only climbs again: stop there
+  if (WHAT == 2u) { num[3] = s; num[5] = 1e30; }
   if (WHAT == 3u) { num[4] = s; }
 }

@@ -9,6 +9,9 @@
 @group(0) @binding(19) var<storage, read_write> Dp: array<f32>;         // the pressure's change
 // A spinning mesh (q.spin): speeds are the liquid's own, as seen standing still but along axes that turn with the mesh. Mass flows are
 // against the moving faces, and turning the axes shows as a push of density x (speed x spin). A wall at rest in the engine is then at rest here.
+// In time (q.time.x > 0) every cell shares one step: a few such rounds inside each step find the end of it, second order in time.
+@group(0) @binding(27) var<storage, read_write> Was: array<vec4<f32>>;  // each cell's (velocity, enthalpy), (k, omega) one step back and two; then sums for the means: cells, edges
+@group(0) @binding(28) var<storage, read_write> Fw: array<vec2<f32>>;   // how much faster the flow went through each face than the cells beside it said, one step back and two
 // Here Un is each face's mass flow per area from its first cell, Fs its answer to pressure (its whole area's), Lh each cell's
 
 // what the outside holds an open face at; coming in from rest, less what the speed takes
@@ -125,6 +128,14 @@ fn weigh(@builtin(global_invocation_id) h: vec3<u32>) {
     if (i.z == INNER) { let g = mix(g0, curl(W[2u * (Ad[m].y & ~(TURN | BACK)) + 1u].z), select(1.0 - Fd[e].w, Fd[e].w, i.x == c)); gs = vec2(min(gs.x, g), max(gs.y, g)); }
   }
   stick += 0.5 * rho * Up[c].w * length(vel) * V;    // what a filling (a swirler, a screen) takes
+  // what the step itself holds each cell to: as a wall does, it holds a cell and its neighbours alike
+  var late = 0.0;
+  if (q.time.x > 0.0) {
+    late = rho * V * q.time.x; let o = 4u * c;
+    let a = Was[o]; let b = Was[o + 2u]; let ka = Was[o + 1u].xy; let kb = Was[o + 3u].xy;
+    f -= rho * V * (q.time.x * (vel - a.xyz) + q.time.y * (a.xyz - b.xyz)); fh -= rho * V * (q.time.x * (e4.w - a.w) + q.time.y * (a.w - b.w));
+    fk -= rho * V * (q.time.x * (e4.yz - ka) + q.time.y * (ka - kb)); hold += vec4(late);
+  }
   // the pressures above are measured from the cell's own, and so must the walls' be: slope() gives them so
   f -= stick * vel; hold.x += stick;
   let r = min(0.5 * (gs.y - gs.x) / g0, 0.6); let r1 = 1.0 - r * r;
@@ -136,7 +147,7 @@ fn weigh(@builtin(global_invocation_id) h: vec3<u32>) {
   let a = q.ease; let x = hold / vec4(a, min(1.0, a + 0.08), min(a, 0.8), min(a, 0.8));
   Rr[2u * c] = vec4(f, fh); Rr[2u * c + 1u] = r2; Ap[c] = max(x, vec4(1e-30));
   // how speed answers pressure: on its own, and when its neighbours answer alike
-  Lh[c] = vec2(V / max(hold.x, 1e-30), V / max(mix(x.x, x.x - hold.x + stick, q.alike), 1e-30));
+  Lh[c] = vec2(V / max(hold.x, 1e-30), V / max(mix(x.x, x.x - hold.x + stick + late, q.alike), 1e-30));
   U1[2u * c] = vec4(0.0); U1[2u * c + 1u] = vec4(0.0);
 }
 
@@ -185,6 +196,13 @@ fn move_(@builtin(global_invocation_id) h: vec3<u32>) {
   U0[2u * c] = u; U0[2u * c + 1u] = e;
 }
 
+// What the face's own flow kept from the steps before, beyond what the cells kept: with it the smoothing by pressure is that of a steady
+// flow however short the step (after Choi 1999)
+fn kept(e: u32, r: f32, hold: f32) -> f32 {
+  if (q.time.x <= 0.0) { return 0.0; }
+  let x = Fw[e]; return min(q.time.x * r * hold, 1.0) * (x.x - q.time.y / q.time.x * (x.x - x.y));
+}
+
 // The mass flow through every face from the speeds beside it, smoothed by how far the pressure step differs from the slopes about it
 @compute @workgroup_size(64)
 fn guess(@builtin(global_invocation_id) h: vec3<u32>) {
@@ -198,14 +216,14 @@ fn guess(@builtin(global_invocation_id) h: vec3<u32>) {
     let pb = rim(kind, own, Un[e], wa.x);
     // what comes in lowers the pressure that draws it by its speed squared: the two are found together, or each overshoots the other
     let g = max(-Un[e], 0.0) / wa.x; let y = wa.x * Lh[a] / dn;
-    Un[e] = (wa.x * (dot(wa.yzw, n) - Ft[e].w) - y.x * (pb - g * Un[e] - pa - dot(Pa, d))) / (1.0 + g * y.x); Fs[e] = y.y * ar / (1.0 + g * y.y);
+    Un[e] = (wa.x * (dot(wa.yzw, n) - Ft[e].w + kept(e, wa.x, Lh[a].x)) - y.x * (pb - g * Un[e] - pa - dot(Pa, d))) / (1.0 + g * y.x); Fs[e] = y.y * ar / (1.0 + g * y.y);
     return;
   }
   let far = (i.w & 2u) != 0u; let b = i.y; let wb = at_(b, far); let s = Fd[e].w; let t = Ft[e].xyz; let lay = (i.w & 1u) != 0u;
   let u = mix(wa.yzw + slope(a, along(a, t, lay), 0u).yzw, wb.yzw + slope_(b, along(b, t, lay), 0u, far).yzw, s);
   let y = mix(Lh[a], Lh[b], s); let r = mix(wa.x, wb.x, s);
   let miss = W[2u * b + 1u].x - pa - mix(dot(Pa, along(a, d, lay)), slope_(b, along(b, d, lay), 3u, far).x, s);
-  Un[e] = r * (dot(u, n) - Ft[e].w - y.x * miss / dn); Fs[e] = r * y.y / dn * ar;
+  Un[e] = r * (dot(u, n) - Ft[e].w - y.x * miss / dn + kept(e, r, y.x)); Fs[e] = r * y.y / dn * ar;
 }
 
 @compute @workgroup_size(64)
@@ -215,6 +233,9 @@ fn fill(@builtin(global_invocation_id) h: vec3<u32>) {
   for (var m = Pt[c]; m < Pt[c + 1u]; m++) {
     let e = Ad[m].x; b -= select(-Un[e], Un[e], Fi[e].x == c) * Fn[e].w; g += Fs[e];
     Ax[m] = vec2(select(Ad[m].y & ~(TURN | BACK), c, Ad[m].y == NONE), bitcast<u32>(select(Fs[e], 0.0, Ad[m].y == NONE)));
+  }
+  if (q.time.x > 0.0) {                                     // what warms and swells sends some out
+    let ra = fluid(Was[4u * c].w).y; b -= (q.time.x * (W[2u * c].x - ra) + q.time.y * (ra - fluid(Was[4u * c + 2u].w).y)) / C[c].x;
   }
   Bd[c] = vec2(b, max(g, 1e-30));
 }
@@ -254,4 +275,30 @@ fn push(@builtin(global_invocation_id) h: vec3<u32>) {
     g += sg * x * n;
   }
   U0[2u * c] += vec4(q.press * p, -Lh[c].y * C[c].x * g);
+}
+
+// The end of a step: its state joins the means, and becomes what the next one starts from
+@compute @workgroup_size(64)
+fn add(@builtin(global_invocation_id) h: vec3<u32>) {
+  let c = h.x + h.y * ROW; let to = 4u * q.nc;
+  if (c < q.nc) { let w = W[2u * c]; let e = W[2u * c + 1u]; let o = to + 3u * c; Was[o] += w; Was[o + 1u] += e; Was[o + 2u] += vec4(e.w * w.yzw, dot(w.yzw, w.yzw)); }
+  if (c < q.edges) { let o = to + 3u * q.nc + 2u * c; Was[o] += Fo[2u * c]; Was[o + 1u] += Fo[2u * c + 1u]; }
+}
+@compute @workgroup_size(64)
+fn past(@builtin(global_invocation_id) h: vec3<u32>) {
+  let c = h.x + h.y * ROW; if (c >= q.nc) { return; }
+  let o = 4u * c; let e = W[2u * c + 1u];
+  Was[o + 2u] = Was[o]; Was[o + 3u] = Was[o + 1u]; Was[o] = vec4(W[2u * c].yzw, e.w); Was[o + 1u] = vec4(e.yz, 0.0, 0.0);
+}
+@compute @workgroup_size(64)
+fn stray(@builtin(global_invocation_id) h: vec3<u32>) {
+  let e = h.x + h.y * ROW; if (e >= q.nf) { return; }
+  let i = Fi[e]; let a = i.x; let n = Fn[e].xyz; let kind = i.z;
+  if (kind == WALL || kind == SLIP || kind == HEATED || kind == STREAM) { return; }
+  let wa = W[2u * a]; var u = wa.yzw; var r = wa.x;
+  if (kind == INNER) {
+    let far = (i.w & 2u) != 0u; let b = i.y; let wb = at_(b, far); let s = Fd[e].w; let t = Ft[e].xyz; let lay = (i.w & 1u) != 0u;
+    u = mix(u + slope(a, along(a, t, lay), 0u).yzw, wb.yzw + slope_(b, along(b, t, lay), 0u, far).yzw, s); r = mix(r, wb.x, s);
+    Fw[e] = vec2(Un[e] / r - dot(u, n) + Ft[e].w, Fw[e].x);
+  } else { Fw[e] = vec2(Un[e] / r - dot(u, n) + Ft[e].w, Fw[e].x); }
 }
