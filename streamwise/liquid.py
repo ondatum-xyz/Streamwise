@@ -201,8 +201,8 @@ def march(out, end, save, cfl=1.0, *, dt=None, rounds=4, carry=False, **more):
 
     Every cell takes the same step, second order in time: ``dt`` [ms], or what lets the flow cross ``cfl`` of a cell, but for the hundredth of the volume it crosses
     soonest; cut a little so that a whole number of steps makes a save. The step is implicit, so a long one blurs what it steps over but does not blow up. ``rounds`` of
-    the steady solver's work go into each step, each with its own pressure solve. ``carry``: go on, to the bit, from where the last ``march`` in this folder stopped,
-    with its step; ``end`` counts from the very start. ``more``: ``sweeps`` and ``inner`` as in ``run``. Says what share of the mass crossing the cells was astray."""
+    the steady solver's work go into each step, each with its own pressure solve. ``carry``: go on from where the last ``march`` in this folder stopped, as if it
+    had not but for the pressure solve's last digits, with its step; ``end`` counts from the very start. ``more``: ``sweeps`` and ``inner`` as in ``run``. Says what share of the mass crossing the cells was astray."""
     _set(out, dict(timed=1, carry=int(carry), rounds=rounds) | ({} if dt is None else dict(dt=dt)) | more)
     return G.run(out, end, save, cfl)
 

@@ -12,6 +12,8 @@ def test_read(tmp_path):
     r = read(tmp_path)
     assert [q[0] for q in r["rows"]] == [20, 60, 80] and [q[4] for q in r["rows"]] == [1.0, 2.5, 3.0]      # runs follow on; the line half written waits
     assert r["marks"] == [(40, "broke down, again at ease 0.6")] and r["state"] == "running" and r["tol"] == 1e-4
+    f.write_text("run 1e-4 0.8\n20 1e-1 2e-1 0e0 1.0\nstopped\ntime 1500\n")                             # then followed in time
+    assert read(tmp_path)["state"] == "in time, at 1.5 s"
 
 
 def test_page(tmp_path):

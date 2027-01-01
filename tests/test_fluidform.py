@@ -108,6 +108,17 @@ def test_swing():
     assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 + 0 * t][:5]) == 0
 
 
+def test_steady_means():
+    """What goes of the first windows in time, and how unsure the means of the rest are said to be."""
+    rng = np.random.default_rng(0)
+    level, start = np.array([36.0, 0.31]), np.exp(-np.arange(24) / 2)[:, None]
+    v = level * (1 + 0.01 * rng.standard_normal((24, 2)) - 0.4 * start)
+    skip, unsure = E._steady(v)
+    assert 4 <= skip <= 12 and unsure < 0.02 and np.abs(v[skip:].mean(0) / level - 1).max() < unsure + 0.005
+    assert E._steady(v[:3])[1] == np.inf and E._steady(level + 0 * v) == (2, 0)
+    assert E._steady(level * (1 + 0.02 * np.arange(24)[:, None]))[1] > 0.05                      # still climbing
+
+
 def test_refusals():
     with pytest.raises(ValueError, match="no fluid runs"):
         streamwise.flow(lambda P: P[:, 0] - 2.0, 1.0, box=((0, 0, 0), (6, 2, 2)))

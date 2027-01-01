@@ -281,12 +281,12 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, end: f64, tol: f64, ease:
         let (mut left, whole) = (0f64, rate.iter().map(|r| r.1).sum::<f64>());
         let top = rate.iter().find(|r| { left += r.1; left > 0.01 * whole }).map_or(0.0, |r| r.0);
         let (mut t, mut steps, mut dt) = (0f64, 0usize, p.get("dt").copied().unwrap_or(cfl / top));
-        if seed {                                                                          // carried on, to the bit, from where the last run stopped
+        if seed {                                                                          // carried on from where the last run stopped
             let b = fs::read(&carry).map_err(|e| format!("carry.bin: {e}"))?;
-            if b.len() != 24 + nc * 32 + nf * 4 + cells + nf * 8 { return Err("carry.bin is another mesh's".into()); }
+            if b.len() != 32 + nc * 32 + nf * 4 + cells + nf * 8 { return Err("carry.bin is another mesh's".into()); }
             let f = |i: usize| f64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap());
-            (t, steps, dt) = (f(0), f(1) as usize, f(2));
-            let mut at = 24;
+            (t, steps, dt, inner) = (f(0), f(1) as usize, f(2), f(3) as usize);
+            let mut at = 32;
             for (x, k) in [(&u0, nc * 32), (&un, nf * 4), (&was_, cells), (&stray_, nf * 8)] { queue.write_buffer(x, 0, &b[at..at + k]); at += k; }
         }
         if !(dt.is_finite() && dt > 0.0) { return Err("nothing moves, so the step must be given: dt".into()); }
@@ -342,7 +342,7 @@ pub async fn run(dir: &Path, p: &HashMap<String, f64>, end: f64, tol: f64, ease:
             tell(format!("time {t}\n"))?;
             if talk { eprintln!("  {t:.4} ms, {steps} steps: mass astray {:.1e} before the last round's solve, {:.1e} after, in {fixed}; {:.1} s", off[0], off[1], clock.elapsed().as_secs_f64()); }
         }
-        let mut b: Vec<u8> = [t, steps as f64, dt].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut b: Vec<u8> = [t, steps as f64, dt, fixed as f64].iter().flat_map(|v| v.to_le_bytes()).collect();
         for (x, k) in [(&u0, nc * 32), (&un, nf * 4), (&was_, cells), (&stray_, nf * 8)] { b.extend(fetch(x, k)); }
         fs::write(&carry, b).map_err(|e| e.to_string())?;
         tell("stopped\n".into())?;
