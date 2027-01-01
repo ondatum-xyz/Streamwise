@@ -51,7 +51,7 @@ FluidForm's two-fluid conjugate heat case (`export_cht_case`).
 **A gyroid, and a flow that does not hold steady.** `tests/test_fluidform.py` solves one labyrinth of the gyroid in FluidForm's printed heat exchanger (7 mm cells,
 three of them between open ends), the section FluidForm checks in OpenFOAM. At a tenth of the exchanger's speed (Reynolds number 50) it settles in 500 rounds and the mesh
 hardly matters. At the exchanger's own speed (Reynolds number 500) two things are needed, and neither will do alone: means over time, as the speeds shake by 30 %, and thin
-cells on the wall, `layers=True`. With both, two meshes give the same pressure drop, and heat within 3 %; heat still climbs a little with each finer mesh.
+cells on the wall, `layers=True`. With both, two meshes agree within 1 % on pressure drop and 3 % on heat; heat still climbs a little with each finer mesh.
 
 | Between planes two cells apart | Smallest cells, mm | Pressure drop, Pa | Transfer units | Settled |
 |---|---|---|---|---|
@@ -63,7 +63,7 @@ cells on the wall, `layers=True`. With both, two meshes give the same pressure d
 | OpenFOAM, steady, open ends, at that speed | 0.125 | 35.6 | 0.342 | |
 
 Wall layers do not go round the sharp rims where the open ends cut the gyroid (`flow` warns and goes on without), so the layered runs take the three whole cells alone, at the
-same mass flow. With the ends, the mesh still sets the answer at that speed. The last mesh has 159,000 cells and took 50 minutes, sharing the machine. The open ends count
+same mass flow. With the ends, the mesh still sets the answer at that speed. The last mesh has 159,000 cells and took 18 to 50 minutes, sharing the machine; run again, the two gave 37.1 and 36.8 Pa, 0.314 and 0.322. The open ends count
 toward the passage's width, so there `across` is about twice what the gyroid alone would need; and `across=12` and 16 make the same mesh, the cubes being fitted to
 the box: `r.cell` gives their size.
 
