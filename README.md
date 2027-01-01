@@ -7,7 +7,7 @@ It works on any signed distance field, and takes [FluidForm](https://github.com/
 Early days: only tried on an Apple M4, and the interface may still change.
 
 - **Compressible flow** for nozzles, jets and plumes: planar or axisymmetric on a cut grid or cells fitted to the wall, and in three dimensions.
-- **Steady liquids** with heat, smooth or rough walls, and properties that follow temperature.
+- **Liquids**, steady or followed in time, with heat, smooth or rough walls, and properties that follow temperature.
 - **Conduction and linear stress** in solids.
 - k-omega SST turbulence throughout. 32-bit numbers, because Apple's GPUs have no 64-bit ones.
 
@@ -30,7 +30,11 @@ Cantera is needed only for the reactions, which are paused.
 `flow` picks the mesh, the turbulence, the thin cells on the wall and when to stop. The one setting of accuracy is `across`, the cells to a
 passage's width: raise it and see whether the answer moves. It warns when something is thinner than a cell, when wall layers do not fit or
 when the answer has not settled. `watch=True` opens a page that draws it settling, live; `python -m streamwise.watch FOLDER` does so for a case
-kept with `keep=FOLDER`, running or done. One steady liquid, walls at one temperature; everything below is for what that does not cover.
+kept with `keep=FOLDER`, running or done. One liquid, walls at one temperature; everything below is for what that does not cover.
+
+Where the steady solve goes round a level in place of settling, `flow` follows the flow in time from there, and every figure is then a mean: `r.span` says over how
+many ms, `r.passes` how often the fluid was replaced meanwhile, `r.moved` how unsure the means still are, as a share, and `r.shake` how much the speeds come and go. It
+stops at 1 %, or after `passes=20`, and warns if that was not enough; `passes=0` leaves the flow as the steady solve did, with a warning.
 
 | Check (`tests/test_fluidform.py`; the channels are 0.8 mm square, Re 8000) | Here | Reference |
 |---|---|---|
@@ -46,18 +50,22 @@ FluidForm's two-fluid conjugate heat case (`export_cht_case`).
 
 **A gyroid, and a flow that does not hold steady.** `tests/test_fluidform.py` solves one labyrinth of the gyroid in FluidForm's printed heat exchanger (7 mm cells,
 three of them between open ends), the section FluidForm checks in OpenFOAM. At a tenth of the exchanger's speed (Reynolds number 50) it settles in 500 rounds and the mesh
-hardly matters. At the exchanger's own speed (Reynolds number 500) it never settles: pressure drop and heat go round a level, a few per cent either side, and each finer
-mesh reads higher, through OpenFOAM's steady figures and on. `flow` now says which of the two a solve that did not settle was doing: its warning reads "does not hold
-steady" and `r.swing` gives how far the figures went. There is no solve in time for liquids yet, so at that speed there is no figure here to trust.
+hardly matters. At the exchanger's own speed (Reynolds number 500) two things are needed, and neither will do alone: means over time, as the speeds shake by 30 %, and thin
+cells on the wall, `layers=True`. With both, two meshes give the same pressure drop, and heat within 3 %; heat still climbs a little with each finer mesh.
 
 | Between planes two cells apart | Smallest cells, mm | Pressure drop, Pa | Transfer units | Settled |
 |---|---|---|---|---|
-| A tenth of the speed, `across=16`, 24, 32 | 0.44, 0.30, 0.22 | 0.8365, 0.8345, 0.8340 | 0.214, 0.247, 0.255 | yes |
-| The exchanger's speed, `across=16`, 24, 32, 48 | 0.44, 0.30, 0.22, 0.15 | 21.4, 28.2, 32.4, 36.9 | 0.235, 0.314, 0.367, 0.413 | only the first |
-| OpenFOAM, steady, at that speed | 0.125 | 35.6 | 0.342 | |
+| A tenth of the speed, `across=16`, 24, 32 | 0.35, 0.25, 0.18 | 0.8365, 0.8345, 0.8340 | 0.214, 0.247, 0.255 | yes |
+| The exchanger's speed, no layers, steady solve, `across=16`, 24, 32, 48 | 0.35, 0.25, 0.18, 0.13 | 21.4, 28.2, 32.4, 36.9 | 0.235, 0.314, 0.367, 0.413 | only the first |
+| The same, layers, no open ends, `across=7` | 0.44 | 38.0 | 0.303 | yes, steady |
+| `across=9`, means over 4 passes, 1.2 s | 0.35 | 37.1 | 0.315 | to 0.4 % |
+| `across=11`, means over 5 passes, 1.5 s | 0.29 | 37.1 | 0.323 | to 0.5 % |
+| OpenFOAM, steady, open ends, at that speed | 0.125 | 35.6 | 0.342 | |
 
-The open ends count toward the passage's width, so `across` is about twice what the gyroid alone would need; and `across=12` and 16 make the same mesh here, the cubes
-being fitted to the box.
+Wall layers do not go round the sharp rims where the open ends cut the gyroid (`flow` warns and goes on without), so the layered runs take the three whole cells alone, at the
+same mass flow. With the ends, the mesh still sets the answer at that speed. The last mesh has 159,000 cells and took 50 minutes, sharing the machine. The open ends count
+toward the passage's width, so there `across` is about twice what the gyroid alone would need; and `across=12` and 16 make the same mesh, the cubes being fitted to
+the box: `r.cell` gives their size.
 
 ## Nozzles, and FluidForm models
 
@@ -169,8 +177,9 @@ Speed on an M4 sharing the machine with another job: about 15 million cells time
     from streamwise import liquid as L
     w = L.Fluid.constant(rho, mu, lam, cp)                 # or L.Fluid.coolprop(name, p, T0, T1)
     L.write(out, m, w, T_in=300, own=..., U=10); L.run(out, 1500); s = L.Saved(out, m, w); L.walls(s)
+    L.march(out, 90, 0.25); s = L.Saved(out, m, w, mean=True)            # or in time: to 90 ms, a save every 0.25; the mean since the last save
 
-Steady flow and heat on the same meshes: SIMPLE with a multigrid pressure solve, k-omega SST, rough walls, properties from a table over
+Flow and heat on the same meshes, steady (`run`) or in time (`march`): SIMPLE with a multigrid pressure solve, k-omega SST, rough walls, properties from a table over
 enthalpy (`src/liquid.wgsl`, `src/simple.wgsl`, `src/amg.wgsl`). `run` stops at `tol` or after `rounds`: read which.
 
 | Check | Here | Reference |
@@ -180,6 +189,8 @@ enthalpy (`src/liquid.wgsl`, `src/simple.wgsl`, `src/amg.wgsl`). `run` stops at 
 | The same with the first cell at y+ 0.5, 1 and 2 | bulk speed -0.6 to -0.9 % | the same SST in one dimension |
 | Rough pipe, Re 100,000 | friction +0.1 %, heat -1 % | Colebrook, Dipprey & Sabersky |
 | Straight pipe on a mesh twisted once in 8 mm | heat out equals heat in within 1 % | the same |
+| In time: vortices carried by a stream, 16, 32, 64 cells across and two steps a cell | speeds off by 9.1, 2.0, 0.4 %; with `keen=1` 5.1, 0.9, 0.13 % | exact answer |
+| In time: round bar, Re 100, 80 cells round it: beats (Strouhal), drag, side push | 0.161, 1.32, 0.30 | 0.165, 1.33 to 1.35, 0.33 |
 
 - **Rough walls: keep the first cell above the sand grains**, y+ of at least 1.7 ks+. A finer first cell reads the friction low.
 - **Omega beside a wall falls as 1 / y2**, and straight lines between cells spread too much of it: friction then read an eighth low with the first
@@ -190,6 +201,10 @@ enthalpy (`src/liquid.wgsl`, `src/simple.wgsl`, `src/amg.wgsl`). `run` stops at 
   Prandtl numbers 0.7 to 20, and 10 to 17 % low at 100.
   The gas solvers keep a plain 0.85: Kays's number took the recovery factor of an unheated wall from 0.87 to 0.92 at Mach 2, past the measured 0.89.
 - `run` starts at `ease=0.8` and starts again with less if it breaks down. With `W=None` the start is a smooth one that loses no mass.
+- **In time** (`march`): one step for all cells, second order, from `cfl` or given as `dt`; `rounds` of the steady solver's work in each, each with its own pressure solve.
+  Three will do. It says what share of the mass was astray. A long step blurs what it steps over but does not blow up. `keen=1` carries the speeds more sharply, at third order;
+  the steady solver settles less well with it. `carry=True` goes on where the last one stopped.
+- A steady solve that goes round a level need not mean that the flow does. The gyroid above on `across=24` swung by 2 % in the steady solver and came to rest in time.
 - `loss` in `write`: what a swirler or screen takes, in dynamic pressures a metre. `streamwise.foam` reads an OpenFOAM case's own cells.
 - **Moving walls**: `drift` in `write` gives each wall face a speed of its own. **Turning parts**: `spin=(0, 0, w)` turns the mesh and every wall
   with it, but the walls marked `still`. Speeds stay the liquid's own. Nothing is remeshed: it is the steady flow seen from the part, so what

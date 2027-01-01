@@ -91,12 +91,25 @@ def test_gyroid_slow():
 
 
 def test_gyroid_swings():
-    """The same gyroid at the exchanger's own speed (Reynolds number 500) does not hold steady, and flow says so in place of an answer to trust. FluidForm's steady
-    OpenFOAM case reads 35.6 Pa and 0.342 transfer units between these planes; here each finer mesh reads higher, through those figures and on (README)."""
+    """The same gyroid at the exchanger's own speed (Reynolds number 500 on the gyroid's own width) does not hold steady. Followed in time on thin wall cells, its means
+    agree between two meshes. Three whole cells without the open ends, whose sharp rims take no wall layers; the same mass flow. FluidForm's steady OpenFOAM case, with
+    the ends, reads 35.6 Pa and 0.342 transfer units between these planes."""
+    got = []
+    for across in (9, 11):                                                             # 0.35 and 0.29 mm cells, the first at the wall a twelfth of that: 98,000 and 159,000
+        r = streamwise.flow(lambda P: gyroid(P, x0=-99, x1=99), mdot=992.2 * SPEED * 1.4e-2 ** 2, across=across, layers=True, box=((5, 0, 0), (26, 14, 14)), along="x")
+        a, b = r.at(8.5), r.at(22.5)
+        got.append((a["p"] - b["p"], np.log((1 - a["warm"]) / (1 - b["warm"]))))
+        print(r), print(f"across {across}: {got[-1][0]:.2f} Pa and {got[-1][1]:.4f} transfer units over two cells")
+        assert r.settled and r.swing and r.mesh.layers == 5 and r.passes >= 4 and r.moved < 0.01 and r.shake > 0.1 and abs(r.lost) < 2e-3
+    assert got[1][0] == pytest.approx(got[0][0], rel=0.03) and got[1][1] == pytest.approx(got[0][1], rel=0.04)
+
+
+def test_gyroid_left():
+    """Told not to follow it in time, flow says that the flow does not hold steady in place of an answer to trust."""
     with pytest.warns(UserWarning, match="does not hold steady"):
-        r = streamwise.flow(gyroid, SPEED, across=24, **GYROID)
+        r = streamwise.flow(gyroid, SPEED, across=24, passes=0, rounds=1900, **GYROID)
     print(r)
-    assert not r.settled and 0.002 < r.swing < 0.1 and "swinging" in str(r)
+    assert not r.settled and 0.002 < r.swing < 0.1 and "swinging" in str(r) and not r.span
 
 
 def test_swing():
