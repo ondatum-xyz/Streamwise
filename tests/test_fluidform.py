@@ -22,6 +22,14 @@ def test_pipe():
     print(r), print(f"f Re {f * Re:.2f} (64), Nu {Nu:.3f} (3.66), area {a['area'] * 1e6:.4f} (3.1416)")
     assert r.settled and not r.turbulent and abs(r.lost) < 1e-3 and r.reynolds == pytest.approx(50, rel=0.02)
     assert f * Re == pytest.approx(64, rel=0.04) and Nu == pytest.approx(3.66, rel=0.05) and a["area"] == pytest.approx(np.pi * 1e-6, rel=0.01)
+    t, R = np.random.default_rng(0).uniform(0, 2 * np.pi, 4000), np.sqrt(np.linspace(0, 0.98, 4000))
+    q = r.near(np.c_[np.full(4000, 15.0), R * np.cos(t), R * np.sin(t)])                    # the speed's parabola, and pressure even across the hole
+    off = q["v"][:, 0] - 0.5 * (1 - R ** 2)
+    print(f"near: speed off by {np.abs(off).max():.4f} at most of 0.5 m/s, across {np.abs(q['v'][:, 1:]).max():.1e}, pressure {np.ptp(q['p']):.3f} of {r.drop:.1f} Pa")
+    v = r.near(np.c_[np.full(4000, 15.03), np.linspace(-0.95, 0.95, 4000), np.full(4000, 0.03)])["v"][:, 0]
+    assert np.abs(np.diff(v)).max() < 0.002                                                   # no steps from cell to cell (0.0005 is the parabola's own)
+    assert np.abs(off).max() < 0.02 and np.abs(q["v"][:, 1:]).max() < 0.01 and q["p"].mean() == pytest.approx(r.at(15)["p"], rel=0.01)
+    assert np.abs(q["gap"] - (1 - R)).max() < 1e-9 and np.allclose(r.box, ((0, -1.2, -1.2), (24, 1.2, 1.2)), atol=0.1)
 
 
 def test_void(tmp_path):
@@ -61,6 +69,11 @@ def test_turbulent():
     Nu0 = f0 / 8 * (Re - 1000) * Pr / (1 + 12.7 * (f0 / 8) ** 0.5 * (Pr ** (2 / 3) - 1))
     print(r), print(f"friction {f:.4f} ({f0:.4f}), Nu {Nu:.0f} ({Nu0:.0f})")
     assert r.turbulent and r.mesh.layers and f == pytest.approx(f0, rel=0.1) and Nu == pytest.approx(Nu0, rel=0.1)
+    P = np.random.default_rng(0).random((60000, 3)) * (40, 2, 2) - (0, 1, 1)
+    q = r.near(P[np.hypot(P[:, 1], P[:, 2]) < 1])                                             # the thin cells at the wall, steep as they are, throw nothing past the cells' own range
+    v, most = q["v"][:, 0], r.saved.v[:, 0].max()
+    print(f"near: speed {v.min():.2f} to {v.max():.2f} m/s, the cells' own at most {most:.2f}, mean {v.mean():.2f} of {U:.2f}")
+    assert v.max() < 1.02 * most and v.min() > -0.05 * U and v.mean() == pytest.approx(U, rel=0.03)
 
 
 def gyroid(P, cell=7.0, level=0.32, x0=5.0, x1=26.0):
@@ -183,3 +196,43 @@ def test_stress_part():
     print(a), print(b)
     assert a.unsupported == b.unsupported > 0 and b.max_displacement == pytest.approx(a.max_displacement, rel=0.03)
     assert b.percentile_von_mises() == pytest.approx(a.percentile_von_mises(), rel=0.05) and (b.owner == a.owner).all()
+
+
+def test_stress_warm_start():
+    """A start from the answer to a problem a little different stops at the same place sooner; from the answer itself, at once."""
+    P = pytest.importorskip("fluidform.physics")
+    grid, loads = bar(P, 2, (0, -20.0, 0))
+    softer = np.ones(grid.shape)
+    softer[20:40, :, 8:] = 0.98
+    first = E.stress_grid(grid, loads, P.PLA)
+    cold, warm = E.stress_grid(grid, loads, P.PLA, softer), E.stress_grid(grid, loads, P.PLA, softer, x0=first.displacement)
+    again = E.stress_grid(grid, loads, P.PLA, softer, x0=cold.displacement)
+    print(cold), print(warm), print(again)
+    assert warm.converged and warm.iterations < cold.iterations and again.iterations == 0
+    assert warm.compliance == pytest.approx(cold.compliance, rel=1e-5) and np.abs(warm.displacement - cold.displacement).max() < 1e-5 * cold.max_displacement
+
+
+def test_stress_partial():
+    """A round bar, bent: cubes that carry their share of metal are nearer beam theory than a staircase, here and in FluidForm's solver alike."""
+    P, ff = pytest.importorskip("fluidform.physics"), pytest.importorskip("fluidform")
+    R, H, mat = 2.0, 20.0, pytest.importorskip("fluidform.physics").PLA
+    case = P.LoadCase().add(P.FixedSupport(lambda Q: Q[:, 1] + H / 2 - 0.01), P.Force(lambda Q: H / 2 - 0.01 - Q[:, 1], (0, 0, -5.0)))
+    exact = 5 * H ** 3 / (3 * mat.youngs_modulus * np.pi * R ** 4 / 4) + 5 * H / (0.9 * mat.youngs_modulus / (2 * (1 + mat.poisson_ratio)) * np.pi * R * R)
+    off = {}
+    for partial in (False, True):
+        r = streamwise.stress(ff.Cylinder(R, H), case, mat, cell=0.5, partial=partial)
+        off[partial] = -r.displacement[:, -1, :, 2][r.grid.solid[:, -1, :].nonzero()].mean() / exact - 1
+        assert r.energy.sum() == pytest.approx(r.compliance / 2, rel=1e-3)
+    print(f"end moves {off[True]:+.1%} off with shares, {off[False]:+.1%} as a staircase")
+    assert abs(off[True]) < 0.07 and abs(off[True]) < 0.7 * abs(off[False])
+
+
+def test_topology():
+    """FluidForm's topology optimisation with this solver in place of its own: the same design, about as stiff."""
+    P, ff = pytest.importorskip("fluidform.physics"), pytest.importorskip("fluidform")
+    space = ff.Box(center=(0, 0, 0), bounds=(12.0, 4.0, 2.0))
+    case = P.LoadCase().add(P.FixedSupport(lambda Q: Q[:, 0] + 11.9), P.Force(lambda Q: np.abs(Q[:, 0] - 12) - 0.1, (0, -50, 0)))
+    a, b = (P.optimise_topology(space, case, P.PLA, volume_fraction=0.4, resolution=32, iterations=20, solver=s) for s in ("cpu", "streamwise"))
+    differ = ((a.density > 0.5) != (b.density > 0.5)).mean()
+    print(a), print(b), print(f"{differ:.2%} of the voxels differ")
+    assert b.compliance == pytest.approx(a.compliance, rel=0.05) and differ < 0.03

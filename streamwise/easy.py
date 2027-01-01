@@ -3,7 +3,7 @@
     import streamwise
     r = streamwise.flow(part, 3.0, along="y")                    # water at 3 m/s through a FluidForm part, along y
     r = streamwise.flow(void, mdot=0.1, fluid=streamwise.Fluid.of("ethanol", 300, 20e5), void=True)       # or give the fluid's own shape
-    print(r); r.drop, r.film, r.at(12.0); r.draw("flow.png")
+    print(r); r.drop, r.film, r.at(12.0); r.near(points); r.draw("flow.png")
     s = streamwise.stress(part, case, material); print(s)        # a fluidform.physics LoadCase, solved on the GPU
 
 Lengths are FluidForm's, mm; the rest SI, but N and MPa in stress."""
@@ -117,6 +117,7 @@ class Flow:
     moved: float = 0.0                # how unsure those means still are, as a share: how far the first and second halves of the span differ, or twice the standard error
     shake: float = 0.0                # how much the speeds come and go about their means (root mean square, as a share); near 0: it holds steady after all
     windows: np.ndarray = field(default=None, repr=False)      # (pressure drop, warm) of each half pass in time, from the start
+    _near: tuple = field(default=None, repr=False)
 
     def __str__(self):
         how = "settled" if self.settled else f"NOT settled, swinging {100 * self.swing:.2g} % either way," if self.swing else "NOT settled"
@@ -155,6 +156,32 @@ class Flow:
             return dict(x=float(x), area=float(open_.sum() * f * f), p=float(np.average(p, weights=open_)), warm=(float(s.fluid.at(hot)[0]) - 300) / 10)
         u, T = np.maximum(u, 0), np.clip(near(s.T), 300, 310)
         return dict(x=float(x), area=float(open_.sum() * f * f), p=float(np.average(p, weights=open_)), warm=float(np.average(T, weights=open_ * u) - 300) / 10)
+
+    @property
+    def box(self):
+        """The box that was solved, (lowest corner, highest corner) [mm]."""
+        return self.mesh.lo / MM, self.hi / MM
+
+    def near(self, points):
+        """The flow at ``points`` [mm], (n, 3): velocity ``v`` [m/s], pressure ``p`` [Pa], how ``warm`` it is (0 to 1) and ``gap``, the distance to the nearest wall
+        [mm], below 0 in the metal. Between cells it runs smoothly through the nearest eight; in the metal, more than a cell from the fluid, all but ``gap`` is 0."""
+        P, m, s = np.asarray(points, float).reshape(-1, 3) * MM, self.mesh, self.saved
+        if self._near is None:
+            from scipy.spatial import cKDTree
+            U = np.c_[s.v, s.p, (s.T - 300) / 10]
+            self._near = cKDTree(m.at), U, m.slopes(U[:, :3]), np.stack([m.slope(U[:, 3]), m.slope(U[:, 4])], 1)
+        tree, U, dv, dq = self._near
+        gap, out = np.asarray(m.field(P), float), np.zeros((len(P), 5))
+        by = np.flatnonzero(gap > -m.h)
+        P = P[by]
+        far, who = tree.query(P, k=min(9, m.n), workers=2)
+        step, far = P[:, None] - m.at[who], np.maximum(far, 1e-6 * m.h)
+        w = (1 / far - 1 / far[:, -1:]) ** 2 + 1e-9 / far[:, -1:] ** 2                 # nothing left of a cell by the time another takes its place: no steps
+        a = np.concatenate([np.einsum("nkij,nkj->nki", d[who], step) for d in (dv, dq)], 2)
+        size = lambda v: np.linalg.norm(v[..., :3], axis=2)                             # a cell's slope can stop its flow, not turn it round: steep at a wall, it would
+        a[..., :3] *= np.minimum(1, size(U[who]) / np.maximum(size(a), 1e-30))[..., None]
+        out[by] = ((U[who] + a) * (w / w.sum(1, keepdims=True))[..., None]).sum(1)
+        return dict(v=out[:, :3], p=out[:, 3], warm=np.clip(out[:, 4], 0, 1), gap=gap / MM)
 
     def walls(self):
         """The part's walls where the fluid touches them, a row for each face: ``at`` [mm], ``n`` pointing out of the fluid, ``area`` [m2], pressure ``p`` [Pa] and
@@ -311,7 +338,10 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
 
 # ---- stress
 
-def _solve(grid, loads, material, stiffness, tol):
+def stress_grid(grid, loads, material, stiffness=None, tol=1e-6, x0=None):
+    """``fluidform.physics.solve`` on the GPU: a ``VoxelGrid``, its ``RasterisedLoads`` and a material in, the same ``FEAResult`` back.
+    ``stiffness``: a multiplier of E for every voxel (a topology design's). A grid with fill fractions (``grid.fraction``) has each cube
+    carry that share of its stiffness. ``x0``: displacements to start from (an earlier result's ``displacement``)."""
     from fluidform.physics import FEAResult
     from scipy.ndimage import label
     t0, cell = time.perf_counter(), np.broadcast_to(np.asarray(grid.cell, float), 3)
@@ -331,24 +361,30 @@ def _solve(grid, loads, material, stiffness, tol):
     if loose.any():
         warnings.warn(f"{loose.sum()} of {(rel > 0).sum()} solid voxels are not joined to a support and are left out: raise the resolution")
     E = np.where(loose, 0, rel) * float(material.youngs_modulus)
-    nu, s = float(material.poisson_ratio), S.Solid(E > 0, cell[0], np.asarray(grid.origin, float))
+    share = getattr(grid, "fraction", None)                                          # how full each cube is, where FluidForm measured it
+    nu, s = float(material.poisson_ratio), S.Solid(np.where(E > 0, 1.0 if share is None else share, 0), cell[0], np.asarray(grid.origin, float), 1e-9)
     on = s.id >= 0
-    U, said = s.stretch(E, nu, load=force[on], held=fixed[on], tol=tol, most=60000)
+    U, said = s.stretch(E, nu, load=force[on], held=fixed[on], tol=tol, most=60000, x0=None if x0 is None else np.asarray(x0, float).reshape(*grid.node_shape, 3)[on])
     left = float(said.split("left ")[1].split(",")[0])
     i, u, sig = tuple(s.cells.T), np.zeros((*grid.node_shape, 3)), np.zeros((*grid.shape, 6))
     u[on], sig[i] = U, s.stress(U, E, nu)[:, [0, 1, 2, 4, 5, 3]]
     vm, energy, e = np.full(grid.shape, np.nan), np.zeros(grid.shape), U[s.ends].reshape(-1, 24)
     vm[i] = S.von_mises(sig[i][:, [0, 1, 2, 5, 3, 4]])
     with np.errstate(all="ignore"):
-        energy[i] = 0.5 * E[i] * cell[0] * ((e @ S._cube(nu)) * e).sum(1)
+        energy[i] = 0.5 * E[i] * s.f[i] * cell[0] * ((e @ S._cube(nu)) * e).sum(1)
     return FEAResult(grid=grid, material=material, displacement=u, stress=sig, von_mises=vm, energy=energy, compliance=float((force[on] * U)[~fixed[on]].sum()),
                      iterations=int(said.split(" iterations")[0].split()[-1]), residual=left, converged=left <= tol * 1.01, seconds=time.perf_counter() - t0, unsupported=int(loose.sum()))
 
 
-def stress(parts, case, material=None, resolution=96, cell=None, tol=1e-6):
-    """``fluidform.physics.analyse`` on the GPU: a part, a list or a Scene, a ``LoadCase``, and the same ``FEAResult`` back, for ``show_stress`` and the rest."""
+_solve = stress_grid
+
+
+def stress(parts, case, material=None, resolution=96, cell=None, tol=1e-6, partial=False, x0=None):
+    """``fluidform.physics.analyse`` on the GPU: a part, a list or a Scene, a ``LoadCase``, and the same ``FEAResult`` back, for ``show_stress`` and the rest.
+    ``partial``: cubes the surface crosses carry the share of them the part fills, so a curved surface is no staircase (needs a FluidForm
+    whose ``prepare_analysis`` takes it). ``x0``: displacements to start from."""
     from fluidform.physics.fea import prepare_analysis
-    a = prepare_analysis(parts, case, material, resolution, cell)
-    r = _solve(a.grid, a.loads, a.material, a.stiffness, tol)
+    a = prepare_analysis(parts, case, material, resolution, cell, **({"partial": True} if partial else {}))
+    r = stress_grid(a.grid, a.loads, a.material, a.stiffness, tol, x0)
     r.owner, r.parts, r.yield_strength = a.owner, a.parts, a.yield_strength
     return r

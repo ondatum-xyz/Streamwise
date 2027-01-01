@@ -134,7 +134,7 @@ class Solid:
         a = np.where(wide > 0.2 * own, dot / np.maximum(wide, 1e-30), own)               # no one direction across a slit: each corner's own
         return np.maximum(a, 0).astype(float) * share[i] * self.h ** 2
 
-    def _solve(self, K, each, hold, load, x0, free, tol, most, keep):
+    def _solve(self, K, each, hold, load, x0, free, tol, most, keep, by_load=False):
         with tempfile.TemporaryDirectory(dir=keep) as d:
             d = Path(d)
             save = lambda n, a, t: np.ascontiguousarray(a).astype(t).tofile(d / n)
@@ -175,7 +175,7 @@ class Solid:
                 ids = less
             save("k.bin", K, "<f8"), save("load.bin", load * big, "<f8"), save("x0.bin", x0, "<f8")
             top = np.linalg.eigvalsh(K / K[0, 0]).max()                                  # no level's diagonal-scaled stiffness goes past its cube's
-            (d / "case.txt").write_text(f"corners {self.n}\nlevels {len(names)}\nmost {float(top)!r}\n" + "".join(f"corners{i} {n}\n" for i, n in enumerate(names)))
+            (d / "case.txt").write_text(f"corners {self.n}\nlevels {len(names)}\nmost {float(top)!r}\n" + "by_load 1\n" * by_load + "".join(f"corners{i} {n}\n" for i, n in enumerate(names)))
             r = subprocess.run([str(C.build()), str(d), str(most), str(tol)], stdout=subprocess.PIPE, stderr=None if os.environ.get("STREAMWISE_TALK") else subprocess.PIPE, text=True)
             if r.returncode:
                 raise RuntimeError((r.stderr or "").strip()[-400:])
@@ -202,10 +202,11 @@ class Solid:
         self.film_heat = hold * X[:, 0]
         return X[:, 0], info
 
-    def stretch(self, E, nu, load=0.0, held=None, alpha=0.0, T=None, spring=0.0, tol=1e-6, most=60000, keep=None):
+    def stretch(self, E, nu, load=0.0, held=None, alpha=0.0, T=None, spring=0.0, tol=1e-6, most=60000, keep=None, x0=None):
         """Displacement of the corners. ``E``: one or one a cube. ``held``: mask, (corners,) or (corners, 3), of what cannot move: hold planes of
         symmetry where the part has them, for one held at a few points is all but free, and a large one may stall. ``alpha``,
-        ``T``: thermal strain is alpha (one or one a cube) times ``T`` (at the corners, measured from the unstressed state)."""
+        ``T``: thermal strain is alpha (one or one a cube) times ``T`` (at the corners, measured from the unstressed state).
+        ``x0``: displacements (corners, 3) to start from, such as those of a part or load a little different; what is held starts at rest."""
         E = self._each(E)
         F = np.zeros((self.n, 3)) + load
         if T is not None:
@@ -214,7 +215,8 @@ class Solid:
                 for d in range(3):
                     F[:, d] += np.bincount(self.ends[:, c], s * (2 * CORNERS[c, d] - 1), self.n)
         held = np.zeros((self.n, 3), bool) if held is None else np.broadcast_to(held if np.ndim(held) == 2 else np.asarray(held)[:, None], (self.n, 3))
-        return self._solve(_cube(nu), E * self.f[tuple(self.cells.T)] * self.h, np.zeros((self.n, 3)) + spring, F, np.zeros((self.n, 3)), ~held, tol, most, keep)
+        x0 = np.zeros((self.n, 3)) if x0 is None else np.where(held, 0.0, np.asarray(x0, float))
+        return self._solve(_cube(nu), E * self.f[tuple(self.cells.T)] * self.h, np.zeros((self.n, 3)) + spring, F, x0, ~held, tol, most, keep, by_load=True)
 
     @QUIET
     def stress(self, U, E, nu, alpha=0.0, T=None):
