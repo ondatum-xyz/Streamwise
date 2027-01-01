@@ -196,6 +196,12 @@ def _swing(seen, looks=8):
     return float(half[moving].max()) if moving.any() and (turns[moving] >= 3).all() else 0.0
 
 
+def _still(seen):
+    """Whether pressure drop and warmth have come to rest: the last three looks within a thousandth of each other. Two can agree by luck while the solve swings."""
+    v = np.array(seen[-3:], float)
+    return len(v) == 3 and bool((np.ptp(v, axis=0) <= 1e-3 * np.maximum(np.abs(v[-1]), [1e-30, 0.01])).all()) and not _swing(seen)
+
+
 def _steady(v):
     """How many of the first windows in time to leave out, the start washing out, and how unsure the mean of the rest is, as a share: how far the means of its two halves
     differ, or twice its standard error if that is more, as halves can agree by luck. As many go as leave that error least, but never less than one pass (two windows)
@@ -271,9 +277,9 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
                 s = L.Saved(d, m, w)
                 done += int(said.split(" rounds")[0].split()[-1])
                 now = figures(s)
-                still = said.startswith("settled") or last is not None and (np.abs(now - last) <= 1e-3 * np.maximum(np.abs(now), [1e-30, 0.01])).all()
-                last, start = now, dict(W=np.c_[s.v, s.p, s.T], K=s.K)
                 seen.append(now)
+                still = said.startswith("settled") or _still(seen)
+                last, start = now, dict(W=np.c_[s.v, s.p, s.T], K=s.K)
                 swing = 0.0 if still else _swing(seen)
                 if swing and len(seen) >= 8 and passes:                                # more rounds will not settle it
                     break

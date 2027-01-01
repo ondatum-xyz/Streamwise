@@ -121,6 +121,13 @@ def test_swing():
     assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 + 0 * t][:5]) == 0
 
 
+def test_still():
+    """Two looks that agree by luck do not make a swinging solve a settled one."""
+    swing = np.c_[60 + np.array([0, 1.2, -1, 0.9, -1.1, 1, -1, -1.01]), np.full(8, 0.38)]
+    assert not E._still(swing) and not E._still(swing[:2]) and not E._still(np.r_[swing[:4], swing[3:4]])
+    assert E._still(np.c_[[50, 60, 60.01, 60.02], np.full(4, 0.38)]) and not E._still(np.c_[[60, 60.05, 60.1], np.full(3, 0.38)])
+
+
 def test_steady_means():
     """What goes of the first windows in time, and how unsure the means of the rest are said to be."""
     rng = np.random.default_rng(0)
