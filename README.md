@@ -2,6 +2,18 @@
 
 Flow, heat and stress on the GPU, straight from a distance field: give it a part, get an answer, with no meshing by hand.
 
+![Air through a converging-diverging nozzle, coloured by Mach number: slow in the chamber, sonic at the throat, Mach 2 at the exit, with crossing shocks in the jet](docs/nozzle.png)
+
+*Air at 12 bar through a round nozzle into still air: Mach 2.05 at the exit (2.09 in one-dimensional flow), 12,600 cells, about half a minute on an Apple M4.*
+
+<p align="center">
+  <img src="docs/passage.png" height="400" alt="Streamlines through an S-shaped cooling passage in a block, coloured by speed">
+  <img src="docs/gyroid.png" height="400" alt="Water speed on a slice through a gyroid lattice">
+</p>
+
+*Left: water-glycol through a 5 mm cooling passage, 1 m/s. Right: water through a gyroid lattice, 10 mm/s, on a slice; 700,000 cells. Both solved from the model's own distance
+field. Pictures drawn with [FluidForm](https://github.com/ondatum-xyz/FluidForm).*
+
 The solvers are Rust and WGSL and run through wgpu (Metal on a Mac, Vulkan elsewhere); Python sets a case up and reads it back.
 It works on any signed distance field, and takes [FluidForm](https://github.com/ondatum-xyz/FluidForm) models directly.
 Early days: only tried on an Apple M4, and the interface may still change.
@@ -13,6 +25,7 @@ Early days: only tried on an Apple M4, and the interface may still change.
 
 Every table below compares it with an exact answer, a measurement or another solver, misses included. `docs/classics.md` has the published cases.
 
+    git clone https://github.com/ondatum-xyz/Streamwise && cd Streamwise
     pip install -e .              # needs a Rust toolchain; the solver builds itself on the first run
     python -m pytest -s tests
 
