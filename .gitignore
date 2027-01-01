@@ -5,3 +5,4 @@ __pycache__/
 /runs/
 /mechanisms/
 *.egg-info/
+/examples/out/

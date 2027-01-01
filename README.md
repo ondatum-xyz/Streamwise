@@ -31,6 +31,8 @@ Every table below compares it with an exact answer, a measurement or another sol
 
 Cantera is needed only for the reactions, which are paused.
 
+`examples/` has six short scripts to start from: a pipe, a cooling passage, a gyroid, a nozzle, a pump wheel and a stressed plate ([what each shows](examples/README.md)).
+
 ## One call
 
     import streamwise
