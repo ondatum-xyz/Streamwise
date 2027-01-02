@@ -28,6 +28,8 @@ def read(folder):
         elif w[0] == "broke":
             at, state = n0 + int(w[1]), "broke down"
             marks.append((at, state))
+        elif w[0] == "time":                                                             # from here on the solve is in time: nothing settles
+            state = f"in time, at {float(w[1]) / 1e3:.4g} s"
         elif w[0] in ("settled", "stopped"):
             state = w[0]
         else:

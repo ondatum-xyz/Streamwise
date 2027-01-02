@@ -76,6 +76,82 @@ def test_turbulent():
     assert v.max() < 1.02 * most and v.min() > -0.05 * U and v.mean() == pytest.approx(U, rel=0.03)
 
 
+def gyroid(P, cell=7.0, level=0.32, x0=5.0, x1=26.0):
+    """The metal round one of a gyroid's two labyrinths, 7 mm cells, three of them between open ends: the section of FluidForm's printed heat exchanger that it
+    checks in OpenFOAM (Examples/Advanced/example_heat_exchanger.py). The other labyrinth and the wall between are metal here."""
+    f = 2 * np.pi / cell
+    x, y, z = (P * f).T
+    g = np.sin(x) * np.cos(y) + np.sin(y) * np.cos(z) + np.sin(z) * np.cos(x)
+    return np.maximum((-level - g) / (1.5 * f), np.maximum(x0 - P[:, 0], P[:, 0] - x1))
+
+
+GYROID = dict(box=((0, 0, 0), (31, 14, 14)), along="x")
+SPEED = 0.027358                                                                           # that exchanger's 2 L/min, over the section's whole face
+
+
+def test_gyroid_slow():
+    """A gyroid at a tenth of the exchanger's speed, where the flow holds steady (Reynolds number 50; a tenth of water's conductivity, so that it warms as much as at
+    the full speed): it settles, and a mesh with cells two thirds the size gives the same pressure drop and nearly the same heat."""
+    thick = streamwise.Fluid("water, a tenth as conductive", 992.2, 0.653e-3, 0.0631, 4179.0)
+    got = []
+    for across in (24, 32):                                                            # the open ends count toward the width: 0.30 and 0.22 mm cells on the wall
+        r = streamwise.flow(gyroid, SPEED / 10, fluid=thick, across=across, **GYROID)
+        a, b = r.at(8.5), r.at(22.5)
+        got.append((a["p"] - b["p"], np.log((1 - a["warm"]) / (1 - b["warm"]))))
+        print(r), print(f"across {across}: {got[-1][0]:.4f} Pa and {got[-1][1]:.4f} transfer units over two cells, wall {r.area * 1e6:.0f} mm2 (2011 in OpenFOAM's mesh)")
+        assert r.settled and not r.swing and not r.turbulent and abs(r.lost) < 1e-3 and r.area == pytest.approx(2.011e-3, rel=0.02)
+    assert got[1][0] == pytest.approx(got[0][0], rel=0.01) and got[1][1] == pytest.approx(got[0][1], rel=0.06)
+
+
+def test_gyroid_swings():
+    """The same gyroid at the exchanger's own speed (Reynolds number 500 on the gyroid's own width) does not hold steady. Followed in time on thin wall cells, its means
+    agree between two meshes. Three whole cells without the open ends, whose sharp rims take no wall layers; the same mass flow. FluidForm's steady OpenFOAM case, with
+    the ends, reads 35.6 Pa and 0.342 transfer units between these planes."""
+    got = []
+    for across in (9, 11):                                                             # 0.35 and 0.29 mm cells, the first at the wall a twelfth of that: 98,000 and 159,000
+        r = streamwise.flow(lambda P: gyroid(P, x0=-99, x1=99), mdot=992.2 * SPEED * 1.4e-2 ** 2, across=across, layers=True, box=((5, 0, 0), (26, 14, 14)), along="x")
+        a, b = r.at(8.5), r.at(22.5)
+        got.append((a["p"] - b["p"], np.log((1 - a["warm"]) / (1 - b["warm"]))))
+        print(r), print(f"across {across}: {got[-1][0]:.2f} Pa and {got[-1][1]:.4f} transfer units over two cells")
+        assert r.settled and r.swing and r.mesh.layers == 5 and r.passes >= 4 and r.moved < 0.01 and r.shake > 0.1 and abs(r.lost) < 2e-3
+    assert got[1][0] == pytest.approx(got[0][0], rel=0.03) and got[1][1] == pytest.approx(got[0][1], rel=0.04)
+
+
+def test_gyroid_left():
+    """Told not to follow it in time, flow says that the flow does not hold steady in place of an answer to trust."""
+    with pytest.warns(UserWarning, match="does not hold steady"):
+        r = streamwise.flow(gyroid, SPEED, across=24, passes=0, rounds=1900, **GYROID)
+    print(r)
+    assert not r.settled and 0.002 < r.swing < 0.1 and "swinging" in str(r) and not r.span
+
+
+def test_swing():
+    """Told apart from what was looked at: round a level, on its way to one, and too few looks to say."""
+    t = np.arange(12)
+    assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 + 0.004 * np.sin(2.0 * t)]) == pytest.approx(0.4 / 30, rel=0.01)
+    assert E._swing(np.c_[30 + 0.4 * t, 0.4 + 0.004 * np.sin(2.0 * t)]) == 0                 # the drop still climbing
+    assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 * (1 + 1e-5 * t)]) == pytest.approx(0.4 / 30, rel=0.01)     # the heat at rest counts for nothing either way
+    assert E._swing(np.c_[30 + 0.4 * (-1.0) ** t, 0.4 + 0 * t][:5]) == 0
+
+
+def test_still():
+    """Two looks that agree by luck do not make a swinging solve a settled one."""
+    swing = np.c_[60 + np.array([0, 1.2, -1, 0.9, -1.1, 1, -1, -1.01]), np.full(8, 0.38)]
+    assert not E._still(swing) and not E._still(swing[:2]) and not E._still(np.r_[swing[:4], swing[3:4]])
+    assert E._still(np.c_[[50, 60, 60.01, 60.02], np.full(4, 0.38)]) and not E._still(np.c_[[60, 60.05, 60.1], np.full(3, 0.38)])
+
+
+def test_steady_means():
+    """What goes of the first windows in time, and how unsure the means of the rest are said to be."""
+    rng = np.random.default_rng(0)
+    level, start = np.array([36.0, 0.31]), np.exp(-np.arange(24) / 2)[:, None]
+    v = level * (1 + 0.01 * rng.standard_normal((24, 2)) - 0.4 * start)
+    skip, unsure = E._steady(v)
+    assert 4 <= skip <= 12 and unsure < 0.02 and np.abs(v[skip:].mean(0) / level - 1).max() < unsure + 0.005
+    assert E._steady(v[:3])[1] == np.inf and E._steady(level + 0 * v) == (2, 0)
+    assert E._steady(level * (1 + 0.02 * np.arange(24)[:, None]))[1] > 0.05                      # still climbing
+
+
 def test_refusals():
     with pytest.raises(ValueError, match="no fluid runs"):
         streamwise.flow(lambda P: P[:, 0] - 2.0, 1.0, box=((0, 0, 0), (6, 2, 2)))

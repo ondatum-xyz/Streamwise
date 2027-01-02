@@ -44,7 +44,7 @@ async fn run(dir: &Path, end: f64, save: f64, cfl: f64) -> Result<(), String> {
         .lines().filter_map(|l| l.split_once(' ').map(|(k, v)| (k.to_string(), v.trim().parse().unwrap()))).collect();
     let g = |k: &str| *p.get(k).unwrap_or_else(|| panic!("case.txt has no {k}"));
     if p.contains_key("corners") { return solid::run(dir, &p, end as usize, save).await; }
-    if p.contains_key("liquid") { return simple::run(dir, &p, end as usize, save, cfl).await; }
+    if p.contains_key("liquid") { return simple::run(dir, &p, end, save, cfl).await; }
     if p.contains_key("edges") { return mesh3::run(dir, &p, end, save, cfl).await; }
     if p.contains_key("faces") { return mesh::run(dir, &p, end, save, cfl).await; }
     let (nx, nr) = (g("nx") as u32, g("nr") as u32);

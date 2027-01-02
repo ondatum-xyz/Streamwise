@@ -90,7 +90,8 @@ def _cubes(lo, hi, cell):
 @dataclass
 class Flow:
     """``drop`` inlet to outlet [Pa]; ``mdot`` [kg/s]; ``speed`` in [m/s]; ``warm``: how far the fluid came from its own temperature to the walls' (0 to 1);
-    ``film``: mean heat transfer coefficient [W/m2/K]; ``area`` of the walls [m2]; ``width`` 4 x volume / wall [mm] and the Reynolds number on it."""
+    ``film``: mean heat transfer coefficient [W/m2/K]; ``area`` of the walls [m2]; ``width`` 4 x volume / wall [mm] and the Reynolds number on it.
+    A flow followed in time gives all of these, ``at`` and ``walls`` as means over the last ``span`` ms of it."""
     drop: float
     mdot: float
     speed: float
@@ -109,11 +110,22 @@ class Flow:
     saved: object = field(repr=False)
     axis: int = field(repr=False)
     hi: np.ndarray = field(repr=False)
+    swing: float = 0.0                # the steady solve went round a level, not towards one: how far either side of it, as a share
+    cell: float = 0.0                 # the smallest cells, mm: cubes that fit the box, so two values of across can come to the same
+    span: float = 0.0                 # followed in time: how long the means are over, ms, once the start had washed out; 0 for a steady solve
+    passes: float = 0.0               # the same as a count of how often the fluid in the box was replaced meanwhile
+    moved: float = 0.0                # how unsure those means still are, as a share: how far the first and second halves of the span differ, or twice the standard error
+    shake: float = 0.0                # how much the speeds come and go about their means (root mean square, as a share); near 0: it holds steady after all
+    windows: np.ndarray = field(default=None, repr=False)      # (pressure drop, warm) of each half pass in time, from the start
     _near: tuple = field(default=None, repr=False)
 
     def __str__(self):
+        how = "settled" if self.settled else f"NOT settled, swinging {100 * self.swing:.2g} % either way," if self.swing else "NOT settled"
+        if self.span:
+            how = (f"means over {self.span:.3g} ms in time ({self.passes:.2g} passes), {'' if self.settled else 'NOT settled, '}sure to {100 * self.moved:.2g} %, "
+                   f"speeds {f'shaking {100 * self.shake:.2g} %' if self.shake > 0.01 else 'steady in the end'},")
         return (f"pressure drop {self.drop / 1e5:.4g} bar at {self.mdot:.4g} kg/s, film coefficient {self.film:.4g} W/m2/K; {'turbulent' if self.turbulent else 'laminar'}, "
-                f"Reynolds number {self.reynolds:.0f}; {self.cells:,} cells, {'settled' if self.settled else 'NOT settled'} in {self.rounds} rounds, {self.seconds:.0f} s")
+                f"Reynolds number {self.reynolds:.0f}; {self.cells:,} cells from {self.cell:.3g} mm, {how} in {self.rounds} rounds, {self.seconds:.0f} s")
 
     def at(self, x):
         """Across the flow at ``x`` [mm]: area [m2], mean pressure ``p`` [Pa] and how ``warm`` the flow is."""
@@ -138,7 +150,11 @@ class Flow:
         P, who, open_ = P[open_ > 0], who[open_ > 0], open_[open_ > 0]
         d = P - m.at[who]
         near = lambda v: v[who] + (m.slope(v)[who] * d).sum(1)
-        p, u, T = near(s.p), np.maximum(near(s.v[:, ax]), 0), np.clip(near(s.T), 300, 310)
+        p, u = near(s.p), near(s.v[:, ax])
+        if s.carried is not None:                                                    # the mean of heat times speed, not one mean times the other
+            hot = float((open_ * near(s.carried[:, ax])).sum() / (open_ * u).sum())
+            return dict(x=float(x), area=float(open_.sum() * f * f), p=float(np.average(p, weights=open_)), warm=(float(s.fluid.at(hot)[0]) - 300) / 10)
+        u, T = np.maximum(u, 0), np.clip(near(s.T), 300, 310)
         return dict(x=float(x), area=float(open_.sum() * f * f), p=float(np.average(p, weights=open_)), warm=float(np.average(T, weights=open_ * u) - 300) / 10)
 
     @property
@@ -194,13 +210,52 @@ class Flow:
         return Path(to)
 
 
-def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, void=False, across=16, sides="slip", turbulent=None, rounds=3000, keep=None, watch=False):
-    """Steady flow of a liquid through a part, with the walls held at one temperature.
+def _swing(seen, looks=8):
+    """How a solve that did not settle was moving, from the (pressure drop, warmth) it showed each time it was looked at. A figure that turned back three times or more
+    over the last ``looks`` is going round a level, not towards one: a flow that does not hold steady, which more rounds or a finer mesh will not settle. Gives how far
+    either side of that level the figures went, as a share of it; 0 if any of them is still on its way, or there were too few looks to say."""
+    v = np.array(seen[-looks:], float)
+    if len(v) < 6:
+        return 0.0
+    half = 0.5 * np.ptp(v, axis=0) / np.maximum(np.abs(v.mean(0)), [1e-30, 0.01])
+    d = np.diff(v, axis=0)
+    turns, moving = (d[1:] * d[:-1] < 0).sum(0), half > 1e-3
+    return float(half[moving].max()) if moving.any() and (turns[moving] >= 3).all() else 0.0
+
+
+def _still(seen):
+    """Whether pressure drop and warmth have come to rest: the last three looks within a thousandth of each other. Two can agree by luck while the solve swings."""
+    v = np.array(seen[-3:], float)
+    return len(v) == 3 and bool((np.ptp(v, axis=0) <= 1e-3 * np.maximum(np.abs(v[-1]), [1e-30, 0.01])).all()) and not _swing(seen)
+
+
+def _steady(v):
+    """How many of the first windows in time to leave out, the start washing out, and how unsure the mean of the rest is, as a share: how far the means of its two halves
+    differ, or twice its standard error if that is more, as halves can agree by luck. As many go as leave that error least, but never less than one pass (two windows)
+    nor more than half of them."""
+    v = np.array(v, float)
+    n = len(v)
+    if n < 4:
+        return min(2, n - 1), np.inf
+    v = v / np.maximum(np.abs(v[n // 2:].mean(0)), [1e-30, 0.01])
+    error = lambda k: (v[k:].std(0, ddof=1) / math.sqrt(n - k)).max()
+    skip = min(range(2, max(n // 2, 2) + 1), key=error)
+    rest, half = v[skip:], (n - skip) // 2
+    return skip, float(max(np.abs(rest[:half].mean(0) - rest[-half:].mean(0)).max(), 2 * error(skip)))
+
+
+def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, void=False, across=16, sides="slip", turbulent=None, rounds=3000, layers=None, passes=20, keep=None, watch=False):
+    """Flow of a liquid through a part, with the walls held at one temperature: steady, or if it does not hold steady, its means over time.
 
     ``shape``: a FluidForm object, a list of them, or ``f(points) -> sdf`` [mm]: the metal, or with ``void`` the fluid itself. ``speed`` [m/s] or ``mdot`` [kg/s] in at
     the low end of ``along``. ``box`` [mm]: what part of it to solve; by default all. ``across``: the smallest cells to a passage's width, the one setting of accuracy:
     double it and see whether the answer moves. ``sides`` of the box: "slip" (cut from something larger) or "wall". ``turbulent``: by the Reynolds number unless said.
-    ``keep``: a folder for the case, else none is kept. ``watch``: a page in the browser that shows it settle, live."""
+    ``layers``: thin cells along the wall, True or False; by default only where turbulent. A laminar flow at a Reynolds number in the hundreds needs them too: what drags and
+    warms it is a film far thinner than the passage. ``keep``: a folder for the case, else none is kept. ``watch``: a page in the browser that shows it settle, live.
+
+    Where the steady solve goes round a level in place of settling, the flow is followed in time from there, for up to ``passes`` times what it takes to replace the fluid in
+    the box: until pressure drop and heat, averaged once the start has washed out, are known to 1 %: four passes or more, whose first and second halves agree.
+    ``passes=0``: do not, but warn; ``settled`` is then False and ``swing`` says how far the figures went either side of their level."""
     from .shape import field as sdf
     from .watch import Watch
     if (speed is None) == (mdot is None):
@@ -211,7 +266,7 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
     h, lo, hi = _cubes(lo, hi, 4 * _width(f, lo, hi) / across)
     name = G.SIDES
     side = {n: G.WALL if sides == "wall" else G.SLIP for n in name} | {name[2 * axis]: G.STREAM, name[2 * axis + 1]: G.OPEN}
-    mesh = lambda layers=None: G.Cut(lambda P: MM * f(P / MM), lo * MM, hi * MM, h * MM, deep=2, sides=side, layers=layers)
+    mesh = lambda thin=None: G.Cut(lambda P: MM * f(P / MM), lo * MM, hi * MM, h * MM, deep=2, sides=side, layers=thin)
     m = mesh()
     if m.thin:
         warnings.warn(f"{m.thin} walls or gaps are thinner than the smallest cell, {h / 4:.2g} mm: raise across")
@@ -229,14 +284,16 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
     mean = mdot / fluid.rho * np.ptp(m.mid[:m.edges, axis]) / m.V.sum()
     Re = fluid.rho * mean * wide / fluid.mu
     turbulent = Re > 2300 if turbulent is None else turbulent
-    if turbulent:                                                                      # thin cells along the wall, the first at y+ of 1
+    if turbulent if layers is None else layers:                                        # turbulent: the first at y+ of 1; else five, about as deep as one cube
         try:
-            m = mesh(dict(y1=2 * fluid.mu / fluid.rho / (mean * math.sqrt(0.079 * Re ** -0.25 / 2))))
+            m = mesh(dict(y1=2 * fluid.mu / fluid.rho / (mean * math.sqrt(0.079 * Re ** -0.25 / 2))) if turbulent else dict(y1=h / 4 * MM / 12, grow=1.4, n=5))
             i, o, wall, solid, A = look(m)
             speed = mdot / fluid.rho / A[i].sum()
         except ValueError as no:
-            warnings.warn(f"no wall layers on this shape ({no}): pressure drop and heat may be a third high")
+            warnings.warn(f"no wall layers on this shape ({no}): " + ("pressure drop and heat may be a third high" if turbulent else "pressure drop and heat will move with across"))
     w, start, last, done, still = L.Fluid.constant(fluid.rho, fluid.mu, fluid.k, fluid.cp, 300, 60), {}, None, 0, False
+    seen, went, skip, moved, swing, pause = [], [], 0, 0.0, 0.0, fluid.rho * m.V.sum() / mdot * 1e3 / 2     # ms, half a pass
+    figures = lambda s: np.array([np.average(s.push[i], weights=A[i]) - np.average(s.push[o], weights=A[o]), (s.through(o)[3] - 300) / 10])
     with tempfile.TemporaryDirectory() as d:
         d = keep or d
         eye = Watch(d) if watch else None
@@ -246,17 +303,37 @@ def flow(shape, speed=None, *, mdot=None, fluid=Fluid(), along="x", box=None, vo
                 said = L.run(d, min(300 if last is None else 200, rounds - done))
                 s = L.Saved(d, m, w)
                 done += int(said.split(" rounds")[0].split()[-1])
-                now = np.array([np.average(s.push[i], weights=A[i]) - np.average(s.push[o], weights=A[o]), (s.through(o)[3] - 300) / 10])
-                still = said.startswith("settled") or last is not None and (np.abs(now - last) <= 1e-3 * np.maximum(np.abs(now), [1e-30, 0.01])).all()
+                now = figures(s)
+                seen.append(now)
+                still = said.startswith("settled") or _still(seen)
                 last, start = now, dict(W=np.c_[s.v, s.p, s.T], K=s.K)
+                swing = 0.0 if still else _swing(seen)
+                if swing and len(seen) >= 8 and passes:                                # more rounds will not settle it
+                    break
+            if swing and passes:                                                       # so follow it in time, from where that left it
+                L.write(d, m, w, T_in=300, own=np.where(i, speed, 0) + np.where(wall, 310.0, 0), U=mean, turb=turbulent, size=wide, **start)
+                while len(went) < 2 * passes and not still:
+                    L.march(d, (len(went) + 1) * pause, pause, 2.0, rounds=3, carry=bool(went), keen=1)
+                    went.append(figures(L.Saved(d, m, w, mean=True)))
+                    skip, moved = _steady(went)
+                    still = len(went) - skip >= 8 and moved < 0.01
+                s = L.Saved(d, m, w, which=slice(skip, None), mean=True)
+                now = figures(s)
         finally:
             if eye:
-                eye.close("stopped, still moving" if not still else "settled" if said.startswith("settled") else "settled, as pressure drop and heat hold steady")
+                eye.close(f"averaged over {(len(went) - skip) / 2:g} passes" if went else "stopped, still moving" if not still else "settled" if said.startswith("settled") else "settled, as pressure drop and heat hold steady")
     warm, area = min(max(now[1], 0.0), 1 - 1e-9), A[wall].sum()
-    if not still:
+    if went and not still:
+        warnings.warn(f"followed in time for {len(went) / 2:g} passes, the means of pressure drop or heat are still unsure by {100 * moved:.2g} %: raise passes")
+    elif swing and not went:
+        warnings.warn(f"the flow does not hold steady: pressure drop and heat swing {100 * swing:.2g} % either side of a level and were still doing so after {done} rounds. "
+                      "More rounds or a finer mesh will not settle it, and each mesh gives its own figures: these are the last ones")
+    elif not still:
         warnings.warn(f"pressure drop or heat still moving after {done} rounds")
+    over = dict(span=(len(went) - skip) * pause, passes=(len(went) - skip) / 2, moved=moved, windows=np.array(went),
+                shake=float(np.sqrt(max(1 - np.average((s.v ** 2).sum(1), weights=m.V) / np.average(s.v2, weights=m.V), 0)))) if went else {}
     return Flow(float(now[0]), float(mdot), float(speed), float(warm), float(mdot * fluid.cp * -math.log(1 - warm) / area) if area else 0.0, float(area), float(wide / MM), float(Re),
-                bool(turbulent), bool(still), float(1 + s.mass[o].sum() / s.mass[i].sum()), m.n, done, time.perf_counter() - t0, m, s, axis, hi * MM)
+                bool(turbulent), bool(still), float(1 + s.mass[o].sum() / s.mass[i].sum()), m.n, done, time.perf_counter() - t0, m, s, axis, hi * MM, swing, float(h / 4), **over)
 
 
 # ---- stress
