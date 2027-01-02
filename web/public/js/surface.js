@@ -10,16 +10,8 @@ const DOT_F = `#version 300 es
 precision highp float; in float v; out vec4 o;
 void main() { vec2 q = gl_PointCoord * 2. - 1.; float r = dot(q, q); if (r > 1.) discard; float w = (1. - r) * (1. - r); o = vec4(w, w * min(v, 1.2), 0, 1); }`;
 const SHOW = HEAD + RAMP + `
-uniform sampler2D drops, shape; uniform vec2 size; uniform float cell; uniform vec4 wheel, blade; out vec4 o;       // wheel: centre, radius, angle; blade: hub, half thickness, how many
-float solid(vec2 q) {
-  float d = textureLod(shape, q, 0.).r;
-  if (wheel.z > 0.) {
-    vec2 p = q * size - wheel.xy; float turn = 6.2831853 / blade.z, a = atan(p.y, p.x) - wheel.w, n = a - turn * floor(a / turn + .5), r = length(p);
-    vec2 l = r * vec2(cos(n), sin(n));
-    d = min(d, min(r - blade.x, length(vec2(max(l.x - wheel.z + blade.y, 0.), l.y)) - blade.y));
-  }
-  return d;
-}
+uniform sampler2D drops, shape; uniform vec2 size; uniform float cell; out vec4 o;
+float solid(vec2 q) { return textureLod(shape, q, 0.).r; }
 void main() {
   vec2 q = vec2(uv.x, 1. - uv.y), e = 1.6 / vec2(textureSize(drops, 0));
   vec2 m = textureLod(drops, q, 0.).rg;
@@ -66,7 +58,7 @@ export class Surface {
   }
 
   show(top) {
-    const { g, p, water: s, drops } = this, gl = g.gl, o = s.wheel;
+    const { g, p, water: s, drops } = this, gl = g.gl;
     g.use(p.dot, drops, { size: [s.w, s.h], dot_: this.fine * 2.1, top });
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindVertexArray(this.vao);
@@ -74,7 +66,7 @@ export class Surface {
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     gl.drawArrays(gl.POINTS, 0, s.n);
     gl.disable(gl.BLEND); gl.bindVertexArray(this.plain);
-    g.draw(p.show, null, { drops: drops.t[0], shape: this.shape, size: [s.w, s.h], cell: gl.drawingBufferWidth / s.w, wheel: o ? [o.x, o.y, o.r, o.angle] : [0, 0, 0, 0], blade: o ? [o.hub, o.thick, o.blades, 0] : [0, 0, 1, 0] });
+    g.draw(p.show, null, { drops: drops.t[0], shape: this.shape, size: [s.w, s.h], cell: gl.drawingBufferWidth / s.w });
   }
 
   end() { const gl = this.g.gl; this.bufs.forEach((b) => gl.deleteBuffer(b)); gl.deleteVertexArray(this.vao); this.g.drop(this.drops, this.shape); }

@@ -169,11 +169,11 @@ class Ink extends FieldRun {
 
 // Water with a surface.
 class WaterRun {
-  constructor(ctx, { open = false } = {}) {
+  constructor(ctx) {
     const [pw, ph] = ctx.pixels, s = this.s = ctx.small ? 50 : 60, k = s / Math.min(pw, ph);
     this.ctx = ctx; this.w = Math.round(pw * k); this.h = Math.round(ph * k);
-    this.l = new Liquid(this.w, this.h, { most: ctx.small ? 7000 : 11000, open, gravity: 1.25 * Math.max(this.h, s * 1.3) });
-    this.surface = new Surface(ctx.g, this.l); this.slow = 0;
+    this.l = new Liquid(this.w, this.h, { most: ctx.small ? 7000 : 11000, gravity: 1.25 * Math.max(this.h, s * 1.3) });
+    this.surface = new Surface(ctx.g, this.l);
   }
   ready(rest) { this.rest = rest; this.l.setSolid(rest); this.surface.setSolid(rest); }
   wall(ax, ay, bx, by) {
@@ -187,27 +187,9 @@ class WaterRun {
     l.g = this.ctx.tilt.down;
     l.fingers = fingers.map((p) => ({ x: p.x * w, y: p.y * h, vx: near(p.vx * w, -150, 150), vy: near(p.vy * h, -150, 150), r: this.s * .085 }));
     l.step(Math.min(dt, 1 / 40), this.ctx.quality < .7 ? 16 : 26);
-    if (l.wheel) this.slow += (l.wheel.spin - this.slow) * Math.min(1, dt * 2);
   }
-  show() { this.surface.show(Math.sqrt(2 * this.l.gravity * this.h) * (this.l.open ? .62 : .34)); }
+  show() { this.surface.show(Math.sqrt(2 * this.l.gravity * this.h) * .34); }
   end() { this.surface.end(); }
-}
-
-class Falls extends WaterRun {
-  constructor(ctx, v) {
-    super(ctx, { open: true });
-    const { w, h, s, l } = this, c = w / 2, parts = [], r = s * .032, tall = h > w;
-    const rows = tall ? [.17, .25, .33] : [.2, .33];
-    rows.forEach((y, j) => { for (let i = -3; i <= 3; i++) { const x = c + (i + (j & 1 ? .5 : 0)) * s * .15; if (Math.abs(x - c) < s * .42) parts.push(circle(x, y * h, r)); } });
-    const wy = tall ? .55 : .62, wr = s * (tall ? .21 : .19);
-    parts.push(capsule(c - s * .5, h * (tall ? .76 : .84), c - s * .14, h * (tall ? .84 : .94), s * .016), capsule(c + s * .5, h * (tall ? .78 : .84), c + s * .22, h * (tall ? .84 : .94), s * .016));
-    if (tall) parts.push(circle(c + s * .03, h * .93, s * .05));
-    l.wheel = { x: c + s * .1, y: h * wy, r: wr, hub: s * .035, thick: .55, blades: 7, angle: .2, spin: 0, drag: .25, inertia: 9000 * (s / 50) ** 2, most: 9 };
-    l.spout = { x: c, wide: s * .2, speed: 22, rate: 0 };
-    this.set(v); this.ready(union(...parts));
-  }
-  set(v) { this.l.spout.rate = v * 9 * (this.s / 50) ** 2; }
-  read() { return [["Wheel", `${Math.abs(this.slow * 30 / Math.PI).toFixed(0)} rpm`]]; }
 }
 
 class Slosh extends WaterRun {
@@ -223,8 +205,6 @@ class Slosh extends WaterRun {
 const FLOW_VIEWS = [["Smoke", 0], ["Speed", 1], ["Spin", 2], ["Pressure", 3]];
 
 export const SCENES = [
-  { id: "falls", name: "Falls", make: Falls, tilts: true, legend: ["slow", "fast"], knob: { name: "Flow", min: 20, max: 160, value: 90, unit: " %" },
-    hint: { tilt: "Tilt your phone to steer the water.", touch: "Push the water with a finger. Drag the dial to change which way is down." } },
   { id: "slosh", name: "Slosh", make: Slosh, tilts: true, legend: ["slow", "fast"], knob: { name: "Fill", min: 15, max: 55, value: 38, unit: " %" },
     hint: { tilt: "Your phone is the tank. Tilt it, or give it a shake.", touch: "Push the water, or drag the dial to tip the tank." } },
   { id: "ink", name: "Ink", make: Ink, tilts: true, knob: { name: "Weight", min: 20, max: 250, value: 100, unit: " %", to: (v) => v / 100 },

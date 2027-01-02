@@ -4,8 +4,7 @@ A page of small 2D flow solvers to touch and tilt, for phones first: [streamwise
 
 | Scene | What it does | Solver |
 |---|---|---|
-| Falls | Water falls through pegs and turns a wheel; the phone's tilt steers it | particles and a grid (FLIP), on the processor |
-| Slosh | The phone is a tank | the same |
+| Slosh | The phone is a tank: tip it or shake it | particles and a grid (FLIP), on the processor |
 | Ink | Heavy ink sinks through still water, whichever way is down | lattice Boltzmann, on the graphics chip |
 | Wake | A cylinder to drag about, with its drag and how often it sheds | the same |
 | Wing | Pitch it by tilt or touch until it stalls, with its lift and drag | the same |
