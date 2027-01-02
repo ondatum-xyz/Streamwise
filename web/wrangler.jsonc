@@ -1,0 +1,10 @@
+{
+  // streamwise.ondatum.xyz: static files only, no Worker code. Deployed from this folder with `npx wrangler deploy`.
+  "name": "streamwise-live",
+  "compatibility_date": "2026-11-14",
+  "assets": { "directory": "./public" },
+  // `wrangler deploy` attaches the address, with its DNS record and certificate. ondatum.xyz must be in the same Cloudflare account.
+  "routes": [{ "pattern": "streamwise.ondatum.xyz", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": true
+}

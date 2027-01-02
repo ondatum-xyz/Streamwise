@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Streamwise live</title>
+<meta name="description" content="Water, ink and air you can touch and tilt: small 2D flow solvers running in your browser.">
+<meta name="theme-color" content="#e6e6e6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta property="og:title" content="Streamwise live">
+<meta property="og:description" content="Water, ink and air you can touch and tilt: small 2D flow solvers running in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://streamwise.ondatum.xyz/">
+<meta property="og:image" content="https://streamwise.ondatum.xyz/share.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="fonts/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Streamwise</h1>
+  <nav aria-label="Project">
+    <button type="button" id="about-open">About</button>
+    <a href="https://github.com/ondatum-xyz/Streamwise">GitHub</a>
+  </nav>
+</header>
+
+<main id="frame">
+  <canvas id="stage" role="img" aria-label="A moving flow you can push with a finger or the mouse"></canvas>
+  <p id="hint" role="status"></p>
+  <button type="button" id="tilt" hidden>Use tilt</button>
+  <div id="dial" tabindex="0" role="group" aria-label="Which way is down. Drag, or use the arrow keys."><i id="needle"></i></div>
+  <div id="figures">
+    <dl id="read" hidden></dl>
+    <div id="legend" hidden><i></i><p id="legend-text"></p></div>
+  </div>
+  <p id="sorry" hidden>This page needs WebGL2 with float textures, which this browser does not offer. A current Safari, Chrome, Edge or Firefox does.</p>
+</main>
+
+<section id="tray" aria-label="Controls">
+  <div class="row">
+    <label id="slider"><span id="knob-name"></span><output id="knob-value" for="knob"></output><input type="range" id="knob"></label>
+    <div id="tools">
+      <button type="button" id="draw" aria-pressed="false">Draw</button>
+      <button type="button" id="clear">Reset</button>
+      <button type="button" id="pause">Pause</button>
+    </div>
+  </div>
+  <div id="views" role="group" aria-label="What is drawn" hidden></div>
+  <nav id="scenes" aria-label="Scenes"></nav>
+</section>
+
+<dialog id="about" aria-labelledby="about-title">
+  <h2 id="about-title">What you are looking at</h2>
+  <p>Every picture here is solved as you watch, on your own device. Nothing is played back, and nothing you do leaves the page.</p>
+  <p><b>Wake, Wing, Gyroid and Ink</b> use a lattice Boltzmann solver on the graphics chip. Walls come straight from a distance field, as they do in Streamwise.</p>
+  <p><b>Falls and Slosh</b> carry a few thousand particles of water, with a grid that keeps them from being squeezed.</p>
+  <p>These are small 2D solvers written for this page, on coarse cells. They show how flow behaves and are not for design work. <a href="https://github.com/ondatum-xyz/Streamwise">Streamwise</a> itself solves flow, heat and stress in real parts, and its README sets each result beside a measurement or another solver.</p>
+  <p>On a phone, lock the screen's rotation before you tilt.</p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+<noscript>This page is a flow solver written in JavaScript, so it needs scripts turned on.</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
