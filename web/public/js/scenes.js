@@ -56,17 +56,20 @@ class FieldRun {
     const k = this.drag === null ? 1 : 1 - Math.exp((this.seen - a.at) / (3 * pass)); this.seen = a.at; this.drag = (this.drag ?? d) + (d - (this.drag ?? d)) * k; this.lift = (this.lift ?? l) + (l - (this.lift ?? l)) * k;
   }
 
-  // How often it sheds: times between the lift crossing its mean on the way up.
+  // How often it sheds: times between the lift crossing its mean on the way up, counted from full swings once they come evenly.
   shedding() {
     const t = this.trace.slice(-400);
     if (t.length < 60) return null;
     const mean = t.reduce((a, b) => a + b[1], 0) / t.length, swing = Math.sqrt(t.reduce((a, b) => a + (b[1] - mean) ** 2, 0) / t.length), up = [];
     if (swing < .03) return null;
-    for (let i = 1, low = false; i < t.length; i++) {
-      if (t[i][1] < mean - .4 * swing) low = true;
-      if (low && t[i][1] >= mean) { const [a, b] = [t[i - 1], t[i]]; up.push(a[0] + (b[0] - a[0]) * (mean - a[1]) / (b[1] - a[1] || 1)); low = false; }
+    for (let i = 1, low = false, at = 0; i < t.length; i++) {
+      const [a, b] = [t[i - 1], t[i]];
+      if (b[1] < mean - .7 * swing) { low = true; at = 0; }
+      if (low && !at && b[1] >= mean) at = a[0] + (b[0] - a[0]) * (mean - a[1]) / (b[1] - a[1] || 1);
+      if (at && b[1] > mean + .7 * swing) { up.push(at); low = false; at = 0; }
     }
-    return up.length < 3 ? null : (up.length - 1) / (up.at(-1) - up[0]) * this.size / this.f.speed;
+    const last = up.slice(-5), gaps = last.slice(1).map((a, i) => a - last[i]);
+    return gaps.length < 2 || Math.max(...gaps) > 1.4 * Math.min(...gaps) ? null : gaps.length / (last.at(-1) - last[0]) * this.size / this.f.speed;
   }
 
   clear() { this.ready(this.rest); }
