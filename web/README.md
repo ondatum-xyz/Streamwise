@@ -21,7 +21,7 @@ These are not Streamwise's own solvers, which are three-dimensional or axisymmet
 
 An iPhone only gives its tilt to a page served over https, so try that on a deployed preview.
 
-`/test/check.html` runs both solvers against known answers (`?deep` solves in 32 bits in place of 16). Last run, cylinder 14 cells across in a stream 16 wide:
+`node web/test/tilt.mjs` checks which way is down for iPhones and Androids, with the screen turned or not. `/test/check.html` runs both solvers against known answers (`?deep` solves in 32 bits in place of 16). Last run, cylinder 14 cells across in a stream 16 wide:
 
 | | Here | Published, endless stream |
 |---|---|---|
@@ -31,8 +31,7 @@ An iPhone only gives its tilt to a page served over https, so try that on a depl
 | Re 100, lift coefficient, root mean square | 0.29 | 0.22 to 0.24 |
 | Tank tipped 30 degrees, slope of the water after a minute | 0.575 | 0.577 |
 
-Forces read high, mostly because the stream is narrow and its inlet near: cells half the size changed the drag by 1.4 %. The page's own stream is narrower still (7 cylinders), so its figures are higher again. They are for feel,
-not for design.
+Forces read high, mostly because the stream is narrow and its inlet near: cells half the size changed the drag by 1.4 %. The page's own stream is narrower still (7 cylinders), so its figures are higher again. They are for feel, not for design.
 
 ## Put it up
 

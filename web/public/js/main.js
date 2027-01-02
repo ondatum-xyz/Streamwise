@@ -47,11 +47,11 @@ function open(id) {
     return b;
   }));
   document.title = `${scene.name} | Streamwise live`;
-  setDraw(false); legend(); tiltState(); hint(); build();
+  setDraw(false); legend(); tiltState(); needle(); hint(); build();
 }
 
 function legend() {
-  const l = scene.views ? [null, ["0", "speed", "2 × inflow"], ["one way", "spin", "other"], ["low", "pressure", "high"]][view] : scene.legend && [scene.legend[0], "speed", scene.legend[1]];
+  const l = scene.views ? [null, ["0", "speed", `${scene.top ?? 2} × inflow`], ["one way", "spin", "other"], ["low", "pressure", "high"]][view] : scene.legend && [scene.legend[0], "speed", scene.legend[1]];
   $("legend").hidden = !l;
   if (l) { $("legend").dataset.ramp = scene.views && view > 1 ? "two" : "one"; $("legend-text").replaceChildren(...l.map((t) => Object.assign(document.createElement("span"), { textContent: t }))); }
 }
@@ -71,18 +71,19 @@ function readout() {
 // ---- tilt ----
 function tiltState() {
   const b = $("tilt"), wants = scene.tilts || scene.tiltsBody;
-  b.hidden = !wants || !canTilt() || (tilt.live && !mustAsk()); b.textContent = tilt.live ? "Tilt is on" : "Use tilt"; b.setAttribute("aria-pressed", tilt.live);
+  b.hidden = !wants || !mustAsk(); b.textContent = tilt.live ? "Tilt is on" : "Use tilt"; b.setAttribute("aria-pressed", tilt.live);
   $("dial").hidden = !scene.tilts; $("dial").classList.toggle("live", tilt.live);
 }
 $("tilt").onclick = async () => {
   if (tilt.live) { stopTilt(); tiltState(); hint(); return; }
-  const ok = await startTilt(); tiltState(); hint();
-  if (!ok) $("hint").textContent = "Motion access is off for this site. Close this tab, open the page again and choose Allow.";
+  if (!await startTilt(tilting)) $("hint").textContent = "Motion access is off for this site. Close this tab, open the page again and choose Allow.";
 };
-if (canTilt() && !mustAsk()) { startTilt(); setTimeout(() => { if (!tilt.heard) { stopTilt(); tiltState(); hint(); } }, 1500); }
+const tilting = () => { tiltState(); hint(); };
+if (canTilt() && !mustAsk()) startTilt(tilting);
 
 const dial = $("dial");
-const aim = (x, y) => { const l = Math.hypot(x, y); if (l > 4 && !tilt.live) tilt.down = [x / l, y / l]; };
+const aim = (x, y) => { const l = Math.hypot(x, y); if (l > 4 && !tilt.live) { tilt.down = [x / l, y / l]; needle(); } };
+const needle = () => { const [x, y] = tilt.down; $("needle").style.transform = `rotate(${Math.atan2(y, x) * 180 / Math.PI}deg) scaleX(${Math.min(1, Math.hypot(x, y)).toFixed(2)})`; };
 dial.addEventListener("pointerdown", (e) => { dial.setPointerCapture(e.pointerId); turn(e); });
 dial.addEventListener("pointermove", (e) => { if (dial.hasPointerCapture(e.pointerId)) turn(e); });
 function turn(e) { const b = dial.getBoundingClientRect(); aim(e.clientX - b.x - b.width / 2, e.clientY - b.y - b.height / 2); }
@@ -144,7 +145,7 @@ function tick(t) {
   for (const p of fingers.values()) if (!p.draws) { const k = .5; p.vx += ((p.x - p.px) / dt - p.vx) * k; p.vy += ((p.y - p.py) / dt - p.vy) * k; p.px = p.x; p.py = p.y; hold.push(p); }
   run.frame(dt, hold); run.show(view);
   if (++frames % 12 === 0) readout();
-  const [x, y] = tilt.down; $("needle").style.transform = `rotate(${Math.atan2(y, x) * 180 / Math.PI}deg) scaleX(${Math.min(1, Math.hypot(x, y)).toFixed(2)})`;
+  needle();
 }
 
 function fail(e) { console.error(e); run = null; $("sorry").hidden = false; }
@@ -159,6 +160,6 @@ setPaused(paused); start(); requestAnimationFrame(tick);
 // For the checks in web/test: run a scene by hand, `seconds` at 60 frames each, whether or not the page is being drawn.
 window.live = { get run() { return run; }, ctx, pace, tilt, open, async go(seconds, each) {
   const page = new MessageChannel(), turn = () => new Promise((r) => { page.port1.onmessage = r; page.port2.postMessage(0); });      // the GPU's answers only come in between turns
-  for (let i = 0; i < seconds * 60; i++) { run.frame(1 / 60, each?.(i) ?? []); await turn(); }
+  for (let i = 0; i < seconds * 60; i++) { run.frame(1 / 60, each?.(i) ?? []); for (let n = 0; n < (run.f?.sync ? 400 : 1); n++) { await turn(); if (run.f?.sync && g.gl.getSyncParameter(run.f.sync, g.gl.SYNC_STATUS) === g.gl.SIGNALED) break; } }
   run.show(view); readout();
 } };

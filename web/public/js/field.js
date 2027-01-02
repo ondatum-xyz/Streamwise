@@ -197,7 +197,7 @@ export class Field {
 
   // way: 0 a closed box, 1 left to right, 2 top to bottom
   constructor(g, w, h, { way = 0, speed = 0.1, nu = 0.01 } = {}) {
-    Object.assign(this, { g, w, h, way, speed, nu, p: Field.programs(g), size: [w, h], count: 0, weight: [0, 0, 0], fade: 1, eddy: .0144, body: { x: 0, y: 0, vx: 0, vy: 0, spin: 0 }, view: 0, rake: Math.min(w, h) / 18 });
+    Object.assign(this, { g, w, h, way, speed, nu, p: Field.programs(g), size: [w, h], count: 0, weight: [0, 0, 0], fade: 1, eddy: .0144, body: { x: 0, y: 0, vx: 0, vy: 0, spin: 0 }, view: 0, top: 2, press: 1, rake: Math.min(w, h) / 18 });
     this.state = g.pair(w, h, ["state", "state"]);
     this.ink = g.pair(w * 3, h * 3, ["soft"]);
     this.specks = g.pair(SPECKS, SPECKS, ["state"]);
@@ -299,8 +299,8 @@ export class Field {
       return this.total(this.asked);
     }
     const small = this.addUp();
-    if (!this.pbo) { this.pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, this.got.byteLength, gl.STREAM_READ); }
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
+    this.pbo ??= gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, this.got.byteLength, gl.STREAM_READ);      // fresh room each time, so nothing waits
     gl.readPixels(0, 0, small.w, small.h, gl.RGBA, gl.FLOAT, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     this.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); this.asked = this.count;
@@ -325,7 +325,7 @@ export class Field {
   show() {
     const gl = this.g.gl;
     this.g.draw(this.p.show, null, { A: this.state.now.t[0], walls: this.walls, size: this.size, ink: this.ink.now.t[0], shape: this.shape, trail: this.trail.now.t[0],
-      view: { int: this.view }, speed: this.view === 1 ? this.speed * 2 : this.speed, cell: gl.drawingBufferWidth / this.w });
+      view: { int: this.view }, speed: this.speed * (this.view === 1 ? this.top : this.view === 3 ? this.press : 1), cell: gl.drawingBufferWidth / this.w });
   }
 
   end() {

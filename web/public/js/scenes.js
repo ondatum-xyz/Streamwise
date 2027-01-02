@@ -50,9 +50,10 @@ class FieldRun {
     if (!a) return;
     const q = .5 * this.f.speed ** 2 * this.size, [along, across] = this.down ? [a.y, a.x] : [a.x, a.y];
     const d = along / q, l = (this.down ? 1 : -1) * across / q;
-    if (!isFinite(d)) return;
+    const pass = this.size / this.f.speed;               // steps for the stream to pass the body once
+    if (!isFinite(d) || a.at < 4 * pass) return;         // the jolt at the start says nothing
     this.trace.push([a.at, l, d]); if (this.trace.length > 600) this.trace.shift();
-    const k = this.drag === null ? 1 : .06; this.drag = (this.drag ?? d) + (d - (this.drag ?? d)) * k; this.lift = (this.lift ?? l) + (l - (this.lift ?? l)) * k;
+    const k = this.drag === null ? 1 : 1 - Math.exp((this.seen - a.at) / (3 * pass)); this.seen = a.at; this.drag = (this.drag ?? d) + (d - (this.drag ?? d)) * k; this.lift = (this.lift ?? l) + (l - (this.lift ?? l)) * k;
   }
 
   // How often it sheds: times between the lift crossing its mean on the way up.
@@ -96,7 +97,7 @@ class Wake extends FieldRun {
   }
   read() {
     const s = this.shedding();
-    return [["Drag coefficient", this.drag === null ? "" : this.drag.toFixed(2)], ["Strouhal number", s ? s.toFixed(3) : "settling"]];
+    return [["Drag coefficient", this.drag === null ? "settling" : this.drag.toFixed(2)], ["Strouhal number", s ? s.toFixed(3) : "settling"]];
   }
 }
 
@@ -123,7 +124,7 @@ class Wing extends FieldRun {
     this.a += d; o.spin = d / steps; this.redraw = true;
     this.ctx.knob(Math.round(this.a * 180 / Math.PI));
   }
-  read() { return [["Lift coefficient", this.lift === null ? "" : this.lift.toFixed(2)], ["Drag coefficient", this.drag === null ? "" : this.drag.toFixed(2)]]; }
+  read() { return [["Lift coefficient", this.lift === null ? "settling" : this.lift.toFixed(2)], ["Drag coefficient", this.drag === null ? "settling" : this.drag.toFixed(2)]]; }
 }
 
 class Gyroid extends FieldRun {
@@ -131,7 +132,7 @@ class Gyroid extends FieldRun {
     super(ctx, { short: 1.1 });
     const period = this.s / 2;
     this.gap = period / 2 * .68;
-    this.f.speed = .06;
+    this.f.speed = .06; this.f.top = 3; this.f.press = 3.5;
     const from = this.long * .17;
     this.rest = gyroid(from, 0, period, .42, from, from + period * Math.max(1, Math.round(this.long * .62 / period)), this.down);
     this.set(v); this.f.start(); this.ready(this.rest);
@@ -152,7 +153,7 @@ class Ink extends FieldRun {
   move(steps, dt) {
     const f = this.f, [x, y] = this.ctx.tilt.down, l = Math.hypot(x, y) || 1;
     this.t += dt;
-    f.weight = [x * 3.2e-5 * this.heavy, y * 3.2e-5 * this.heavy, 1]; f.fade = Math.exp(-dt / 7);
+    f.weight = [x * 7e-5 * this.heavy, y * 7e-5 * this.heavy, 1]; f.fade = Math.exp(-dt / 7);
     for (let i = 0; i < 2; i++) {                       // two inks come in from whichever side is up
       const off = (i ? 1 : -1) * .13 + .05 * Math.sin(this.t * (.7 + i * .23) + i * 2), ux = x / l, uy = y / l;
       const reach = Math.min((this.w / 2 - 8) / Math.max(Math.abs(ux), 1e-3), (this.h / 2 - 8) / Math.max(Math.abs(uy), 1e-3));
@@ -229,6 +230,6 @@ export const SCENES = [
     hint: { touch: "Drag the cylinder. Below a Reynolds number of about 50 the wake holds steady." } },
   { id: "wing", name: "Wing", make: Wing, views: FLOW_VIEWS, view: 0, knob: { name: "Angle", min: -34, max: 34, value: 9, unit: "°" }, tiltsBody: true,
     hint: { tilt: "Tilt to pitch the wing. Too steep and the flow breaks away.", touch: "Drag round the wing to pitch it. Too steep and the flow breaks away." } },
-  { id: "gyroid", name: "Gyroid", make: Gyroid, views: FLOW_VIEWS, view: 1, knob: { name: "Reynolds number", min: 10, max: 600, value: 200, log: true },
+  { id: "gyroid", name: "Gyroid", make: Gyroid, views: FLOW_VIEWS, view: 1, top: 3, knob: { name: "Reynolds number", min: 10, max: 600, value: 200, log: true },
     hint: { touch: "A slice through a gyroid lattice, the kind printed into heat exchangers." } },
 ];
