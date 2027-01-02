@@ -3,10 +3,10 @@
 Flow, heat and stress on the GPU, straight from a distance field: give it a part, get an answer, with no meshing by hand.
 
 <p align="center">
-  <a href="https://streamwise.ondatum.xyz"><img src="docs/live.png" alt="Three phone screens: water falling through pegs and turning a wheel, ink sinking through still water, and the wake of a cylinder"></a>
+  <a href="https://streamwise.ondatum.xyz"><img src="docs/live.png" alt="Three phone screens: water sloshing in a tipped tank, ink sinking through still water, and the wake of a cylinder"></a>
 </p>
 
-***[Try it live](https://streamwise.ondatum.xyz)** in your browser, best on a phone: tilt it to steer falling water, or drag a cylinder through a stream. Small 2D solvers made for the page ([web/](web/README.md)), not the ones below.*
+***[Try it live](https://streamwise.ondatum.xyz)** in your browser, best on a phone: tilt it to slosh a tank of water, or drag a cylinder through a stream. Small 2D solvers made for the page ([web/](web/README.md)), not the ones below.*
 
 ![Air through a converging-diverging nozzle, coloured by Mach number: slow in the chamber, sonic at the throat, Mach 2 at the exit, with crossing shocks in the jet](docs/nozzle.png)
 

@@ -1,4 +1,4 @@
-# Only this site's own files may load, and only this page may read the motion sensor (Falls, Slosh, Ink and Wing tilt with the phone).
+# Only this site's own files may load, and only this page may read the motion sensor (Slosh, Ink and Wing tilt with the phone).
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://ondatum.xyz
   Permissions-Policy: accelerometer=(self), gyroscope=(self), camera=(), microphone=(), geolocation=()

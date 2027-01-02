@@ -3,8 +3,8 @@
 const FLUID = 1, AIR = 0, SOLID = 2, R = 0.3;
 
 export class Liquid {
-  constructor(w, h, { most = 6000, open = false, gravity = 130 } = {}) {
-    Object.assign(this, { w, h, most, open, gravity, n: 0, flip: 0.93, g: [0, 1], spout: null, wheel: null, fingers: [], debt: 0 });
+  constructor(w, h, { most = 6000, gravity = 130 } = {}) {
+    Object.assign(this, { w, h, most, gravity, n: 0, flip: 0.93, g: [0, 1], fingers: [] });
     const c = w * h;
     this.x = new Float32Array(most); this.y = new Float32Array(most); this.vx = new Float32Array(most); this.vy = new Float32Array(most);
     for (const k of ["u", "v", "uOld", "vOld", "uSum", "vSum", "dense"]) this[k] = new Float32Array(c);      // u on a cell's left face, v on its top
@@ -37,8 +37,6 @@ export class Liquid {
     return true;
   }
 
-  take(k) { const l = --this.n; for (const a of [this.x, this.y, this.vx, this.vy]) a[k] = a[l]; }
-
   // Fill a box, hexagonally packed, clear of the solids.
   pour(x0, y0, x1, y1) {
     const d = 2 * R, e = d * Math.sqrt(3) / 2;
@@ -55,11 +53,6 @@ export class Liquid {
 
   sub(dt, rounds) {
     const { x, y, vx, vy, w, h } = this, G = this.gravity * dt, gx = this.g[0] * G, gy = this.g[1] * G, cap = 0.9 / dt;
-    if (this.spout) {
-      const s = this.spout;
-      this.debt += s.rate * dt;
-      while (this.debt > 1) { this.debt--; this.add(s.x + (Math.random() - .5) * s.wide, 1 + Math.random() * .8, (Math.random() - .5) * 3, s.speed); }
-    }
     for (let k = 0; k < this.n; k++) {
       let a = vx[k] + gx, b = vy[k] + gy;
       const q = Math.hypot(a, b);
@@ -71,7 +64,6 @@ export class Liquid {
     this.toGrid();
     this.squeeze(rounds);
     this.toParticles();
-    if (this.wheel) { const o = this.wheel; o.spin *= Math.exp(-o.drag * dt); o.spin = Math.max(-o.most, Math.min(o.most, o.spin)); o.angle += o.spin * dt; }
   }
 
   sort() {
@@ -103,7 +95,7 @@ export class Liquid {
   }
 
   walls(dt) {
-    const { x, y, vx, vy, w, h, open, wheel: o, fingers } = this, lo = R, r = w - R, b = h - R;
+    const { x, y, vx, vy, w, h, fingers } = this, lo = R, r = w - R, b = h - R;
     for (let k = 0; k < this.n; k++) {
       for (const f of fingers) {
         const ax = x[k] - f.x, ay = y[k] - f.y, d = Math.hypot(ax, ay) || 1e-3;
@@ -116,32 +108,11 @@ export class Liquid {
         const into = (vx[k] * nx + vy[k] * ny) / l;
         if (into < 0) { vx[k] -= into * nx / l; vy[k] -= into * ny / l; }
       }
-      if (o) this.paddle(k, o);
-      if (open && y[k] > h + 1) { this.take(k--); continue; }
       if (x[k] < lo) { x[k] = lo; if (vx[k] < 0) vx[k] = 0; }
       if (x[k] > r) { x[k] = r; if (vx[k] > 0) vx[k] = 0; }
       if (y[k] < lo) { y[k] = lo; if (vy[k] < 0) vy[k] = 0; }
-      if (!open && y[k] > b) { y[k] = b; if (vy[k] > 0) vy[k] = 0; }
+      if (y[k] > b) { y[k] = b; if (vy[k] > 0) vy[k] = 0; }
     }
-  }
-
-  paddle(k, o) {                                       // a wheel the water turns: what a particle loses, the wheel gains
-    const { x, y, vx, vy } = this, ax = x[k] - o.x, ay = y[k] - o.y, d = Math.hypot(ax, ay);
-    if (d > o.r + R) return;
-    let nx, ny, deep;
-    if (d < o.hub + R) { nx = ax / (d || 1); ny = ay / (d || 1); deep = o.hub + R - d; }
-    else {
-      const turn = 2 * Math.PI / o.blades, a = Math.atan2(ay, ax) - o.angle, near = Math.round(a / turn) * turn + o.angle, c = Math.cos(near), s = Math.sin(near);
-      const off = ay * c - ax * s, side = off < 0 ? -1 : 1;
-      deep = o.thick + R - Math.abs(off);
-      if (deep <= 0) return;
-      nx = -s * side; ny = c * side;
-    }
-    x[k] += nx * deep; y[k] += ny * deep;
-    const into = (vx[k] + o.spin * ay) * nx + (vy[k] - o.spin * ax) * ny;
-    if (into >= 0) return;
-    vx[k] -= into * nx; vy[k] -= into * ny;
-    o.spin += into * (ax * ny - ay * nx) / o.inertia;
   }
 
   toGrid() {
@@ -168,26 +139,24 @@ export class Liquid {
   }
 
   squeeze(rounds) {                                    // as much out of each full cell as in, over-relaxed
-    const { w, h, u, v, kind, hard, dense, open, full } = this, cells = this.cells ??= new Int32Array(w * h);
+    const { w, h, u, v, kind, hard, dense, full } = this, cells = this.cells ??= new Int32Array(w * h);
     let m = 0;
     for (let c = 0; c < w * h; c++) if (kind[c] === FLUID) cells[m++] = c;
     for (let r = 0; r < rounds; r++) for (let q = 0; q < m; q++) {
       const c = cells[q], i = c % w, top = c < w, low = c >= w * (h - 1);
-      const sl = i > 0 && !hard[c - 1] ? 1 : 0, sr = i < w - 1 && !hard[c + 1] ? 1 : 0, st = !top && !hard[c - w] ? 1 : 0, sb = low ? (open ? 1 : 0) : hard[c + w] ? 0 : 1;
+      const sl = i > 0 && !hard[c - 1] ? 1 : 0, sr = i < w - 1 && !hard[c + 1] ? 1 : 0, st = !top && !hard[c - w] ? 1 : 0, sb = !low && !hard[c + w] ? 1 : 0;
       const s = sl + sr + st + sb;
       if (!s) continue;
-      const ur = i < w - 1 ? u[c + 1] : 0, vb = low ? (open ? this.out(c) : 0) : v[c + w];
+      const ur = i < w - 1 ? u[c + 1] : 0, vb = low ? 0 : v[c + w];
       let div = ur - u[c] + vb - v[c];
       const over = dense[c] - full;
       if (over > 0) div -= over * 1.2;
       const p = -div / s * 1.85;
       u[c] -= sl * p; v[c] -= st * p;
       if (sr) u[c + 1] += p;
-      if (sb && !low) v[c + w] += p;
+      if (sb) v[c + w] += p;
     }
   }
-
-  out(c) { return this.v[c]; }                         // the open floor: water leaves as fast as it came
 
   toParticles() {
     const { x, y, vx, vy, w, h, u, v, uOld, vOld, uSum, vSum, flip, n } = this;
